@@ -1,0 +1,2 @@
+ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1));
+CREATE INDEX users_active_role ON users(active, role, name);

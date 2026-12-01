@@ -1,0 +1,192 @@
+import { Application, Controller } from '@hotwired/stimulus'
+import * as Turbo from '@hotwired/turbo'
+import AppLayout from './controllers/app_layout_controller'
+import Theme from './controllers/theme_controller'
+import AutoSubmitForm from './controllers/auto_submit_form_controller'
+import BulkSelect from './controllers/bulk_select_controller'
+import Hotkey from './controllers/hotkey_controller'
+import Chart from './controllers/time_series_chart_controller'
+import Sankey from './controllers/sankey_chart_controller'
+import Donut from './controllers/donut_chart_controller'
+import Tabs from '../components/DS/tabs_controller'
+import Dialog from '../components/DS/dialog_controller'
+import Menu from '../components/DS/menu_controller'
+import ConfirmDialog from './controllers/confirm_dialog_controller'
+import Papa from 'papaparse'
+import QRCode from 'qrcode'
+import '../assets/tailwind/worker.css'
+
+const app = Application.start()
+
+Object.defineProperty(window, 'Turbo', { value: Turbo, configurable: true })
+Turbo.StreamActions.redirect = function () {
+  const target = this.target
+  if (target) Turbo.visit(target)
+}
+
+class WorkerAppLayout extends AppLayout {
+  static values = { userId: String }
+}
+
+app.register('app-layout', WorkerAppLayout)
+app.register('theme', Theme)
+app.register('auto-submit-form', AutoSubmitForm)
+app.register('bulk-select', BulkSelect)
+app.register('hotkey', Hotkey)
+app.register('time-series-chart', Chart)
+app.register('sankey-chart', Sankey)
+app.register('donut-chart', Donut)
+app.register('DS--tabs', Tabs)
+app.register('DS--dialog', Dialog)
+app.register('DS--menu', Menu)
+app.register('confirm-dialog', ConfirmDialog)
+
+class BudgetForm extends Controller<HTMLFormElement> {
+  toggleAutoFill(event: Event) {
+    const params=(event as Event & {params:{income:{key:string;value:string};spending:{key:string;value:string}}}).params
+    const checked=(event.target as HTMLInputElement).checked
+    for(const suggestion of [params.income,params.spending]) {
+      const input=this.element.querySelector<HTMLInputElement>(`[name="${suggestion.key}"]`)
+      if(input) input.value=checked?suggestion.value:''
+    }
+  }
+}
+app.register('budget-form',BudgetForm)
+
+Turbo.config.forms.confirm = (data) => {
+  const element = document.getElementById('confirm-dialog')
+  const controller = element && app.getControllerForElementAndIdentifier(element, 'confirm-dialog') as unknown as
+    { handleConfirm(rawData: string): Promise<boolean> } | null
+  return controller ? controller.handleConfirm(data) : Promise.resolve(window.confirm(data))
+}
+
+async function requestJson<T>(url: string, init: RequestInit = {}) {
+  const response = await fetch(url, { ...init, headers: { ...init.headers, Accept: 'application/json' } })
+  if (response.redirected) throw new Error('Your session has expired. Sign in again.')
+  const result = await response.json()
+  if (!response.ok) throw new Error(result.message ?? 'The request could not be completed.')
+  return result as T
+}
+
+function postJson<T>(path: string, data: unknown) {
+  return requestJson<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
+}
+
+class CsvUpload extends Controller<HTMLFormElement> {
+  static targets = ['status']
+  declare statusTarget: HTMLElement
+
+  async upload(event: SubmitEvent) {
+    event.preventDefault()
+    const button = event.submitter as HTMLButtonElement
+    button.disabled = true
+    try {
+      const values = new FormData(this.element)
+      const uploaded = values.get('csv_file')
+      const file = uploaded instanceof File && uploaded.size ? uploaded : null
+      const raw = file ? await file.text() : String(values.get('raw_text') ?? '')
+      if (!raw.trim() || new Blob([raw]).size > 12_000_000) throw new Error('Choose a CSV file or paste a file smaller than 12 MB.')
+      const result = Papa.parse<string[]>(raw, { skipEmptyLines: 'greedy', delimiter: String(values.get('col_sep') ?? ',') })
+      const [first, ...data] = result.data
+      if (result.errors.length || !first?.length || !data.length) throw new Error('CSV must include headers and at least one valid row.')
+      if (data.length > 10000) throw new Error('Each CSV import can contain up to 10,000 rows.')
+      const headers = first.map((name) => name.trim())
+      const existing = this.element.dataset.importId
+      const filename = file?.name ?? 'import.csv'
+      if (existing) await requestJson(`/imports/${existing}/upload`, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename, headers }) })
+      const { id } = existing ? { id: existing } : await postJson<{ id: string }>('/imports/drafts', { kind: values.get('kind'), filename, headers })
+      for (let offset = 0; offset < data.length;) {
+        const batch: string[][] = []
+        let bytes = 0
+        while (batch.length < 25 && offset + batch.length < data.length) {
+          const row = data[offset + batch.length]
+          const size = new Blob([JSON.stringify(row)]).size
+          if (batch.length && bytes + size > 80_000) break
+          batch.push(row)
+          bytes += size
+        }
+        await postJson(`/imports/${id}/rows`, { start: offset + 1, rows: batch })
+        offset += batch.length
+        this.statusTarget.textContent = `Saved ${offset.toLocaleString('en-US')} / ${data.length.toLocaleString('en-US')} rows.`
+      }
+      window.location.assign(`/imports/${id}${existing ? '/configuration' : ''}`)
+    } catch (error) {
+      this.statusTarget.textContent = error instanceof Error ? error.message : 'Unable to read the CSV file.'
+      button.disabled = false
+    }
+  }
+}
+
+class AvatarUpload extends Controller<HTMLFormElement> {
+  static targets = ['status']
+  declare statusTarget: HTMLElement
+
+  async upload(event: SubmitEvent) {
+    event.preventDefault()
+    const file = new FormData(this.element).get('avatar')
+    if (!(file instanceof File)) return
+    const button = event.submitter as HTMLButtonElement
+    button.disabled = true
+    try {
+      if (file.size > 10_000_000) throw new Error('Image must be smaller than 10 MB.')
+      const image = await createImageBitmap(file)
+      const canvas = document.createElement('canvas')
+      canvas.width = 256
+      canvas.height = 256
+      const size = Math.min(image.width, image.height)
+      canvas.getContext('2d')?.drawImage(image, (image.width - size) / 2, (image.height - size) / 2, size, size, 0, 0, 256, 256)
+      image.close()
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.85))
+      if (!blob) throw new Error('Unable to process the image.')
+      await requestJson('/settings/avatar', { method: 'POST', body: blob, headers: { 'Content-Type': blob.type } })
+      window.location.reload()
+    } catch (error) {
+      this.statusTarget.textContent = error instanceof Error ? error.message : 'Unable to save the image.'
+      button.disabled = false
+    }
+  }
+}
+
+class RefreshPage extends Controller {
+  static values = { url: String }
+  declare urlValue: string
+  timer?: number
+
+  connect() {
+    this.timer = window.setInterval(async () => {
+      try {
+        const { active } = await requestJson<{ active: boolean }>(this.urlValue)
+        if (!active) window.location.reload()
+      } catch { if (this.timer) window.clearInterval(this.timer) }
+    }, 2000)
+  }
+
+  disconnect() { if (this.timer) window.clearInterval(this.timer) }
+}
+
+class MfaQr extends Controller<HTMLCanvasElement> {
+  static values = { uri: String }
+  declare uriValue: string
+  connect() { void QRCode.toCanvas(this.element, this.uriValue, { width: 160 }).catch(() => { this.element.hidden = true }) }
+}
+
+class RuleAction extends Controller {
+  connect() { this.sync() }
+  sync() {
+    const kind = this.element.querySelector<HTMLSelectElement>('select[name^="action_kind_"]')?.value
+    for (const section of this.element.querySelectorAll<HTMLElement>('[data-rule-for]')) {
+      const active = section.dataset.ruleFor === kind
+      section.hidden = !active
+      section.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input, select').forEach((field) => {
+        field.disabled = !active
+      })
+    }
+  }
+}
+
+app.register('csv-upload', CsvUpload)
+app.register('avatar-upload', AvatarUpload)
+app.register('refresh-page', RefreshPage)
+app.register('mfa-qr', MfaQr)
+app.register('rule-action', RuleAction)

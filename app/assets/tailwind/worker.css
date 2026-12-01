@@ -1,0 +1,34 @@
+@import "./application.css";
+@source "../../";
+
+@layer base {
+  label { @apply min-w-0; }
+  form :is(input, select, textarea):not(.form-field__input):not(.form-field__submit):not([type=checkbox]):not([type=radio]):not([type=color]):not([type=hidden]):not([type=submit]) {
+    @apply w-full rounded-lg border border-secondary bg-container px-3 py-2 text-sm outline-none focus:border-blue-500;
+  }
+  input[type=color] { @apply h-9 w-12 cursor-pointer rounded-lg border border-secondary; }
+  textarea:not(.form-field__input) { @apply min-h-24; }
+  th { @apply font-medium; }
+}
+
+@layer components {
+  .panel { @apply rounded-2xl border border-secondary bg-container p-5 sm:p-6; }
+  .button { @apply inline-flex cursor-pointer items-center justify-center rounded-lg border border-transparent bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50; }
+  .button-secondary { @apply inline-flex cursor-pointer items-center justify-center rounded-lg border border-secondary bg-container px-3.5 py-2 text-sm font-medium hover:bg-container-hover disabled:opacity-50; }
+  .link { @apply cursor-pointer text-sm font-medium text-blue-700 hover:underline; }
+  .danger { @apply cursor-pointer text-sm font-medium text-red-700 hover:underline; }
+  .table { @apply w-full min-w-[36rem] text-left text-sm; }
+  .table thead { @apply border-b border-secondary text-secondary; }
+  .table td, .table th { @apply px-3 py-3; }
+  .table tbody tr { @apply border-b border-secondary last:border-b-0; }
+  .meter { @apply h-2 w-full overflow-hidden rounded-full bg-container-inset; }
+  .chart-heading { @apply mb-4 flex flex-wrap items-center justify-between gap-3; }
+}
+
+[data-navigation-current="true"] { @apply bg-container border-secondary text-primary shadow-sm; }
+.chart-line { fill: none; stroke: #2d5cde; stroke-width: 2.25; stroke-linecap: round; stroke-linejoin: round; }
+.chart-area { fill: #e4edff; }
+.chart-axis { fill: #636b7a; font-size: 9px; }
+.chart-grid { stroke: #e7e9ef; stroke-dasharray: 4 4; }
+
+details[open] + .group-ruler { display: none; }

@@ -1,18 +1,64 @@
 {
-	"devDependencies": {
-		"@biomejs/biome": "^1.9.3"
-	},
-	"name": "maybe",
-	"version": "1.0.0",
-	"description": "The OS for your personal finances",
-	"scripts": {
-		"style:check": "biome check",
-		"style:fix": "biome check --write",
-		"lint": "biome lint",
-		"lint:fix": "biome lint --write",
-		"format:check": "biome format",
-		"format": "biome format --write"
-	},
-	"author": "",
-	"license": "ISC"
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.1",
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "@tailwindcss/forms": "^0.5.11",
+    "@tailwindcss/typography": "^0.5.20",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/d3-array": "^3.2.2",
+    "@types/d3-scale": "^4.0.9",
+    "@types/d3-shape": "^3.2.0",
+    "@types/node": "^26.6.11",
+    "@types/papaparse": "^5.5.2",
+    "@types/qrcode": "^1.5.6",
+    "lucide-static": "^1.85.0",
+    "qrcode": "^1.5.4",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.169.1"
+  },
+  "name": "ifinance",
+  "version": "0.1.0",
+  "description": "Household finance on Cloudflare Workers",
+  "scripts": {
+    "dev": "npm run build:assets && wrangler dev --local --ip 127.0.0.1",
+    "db:migrate": "wrangler d1 migrations apply DB --local",
+    "bootstrap:admin": "node bin/bootstrap-admin.mjs",
+		"build:currencies": "node config/generators/build-currencies.mjs",
+		"build:assets": "npm run build:currencies && vite build",
+    "build": "npm run build:assets && wrangler deploy --dry-run --outdir .wrangler/dry-run",
+    "typecheck": "tsc --noEmit && tsc -p app/javascript/tsconfig.workers.json",
+    "test": "npm run build:assets && vitest run",
+    "check": "npm run typecheck && npm test",
+    "dev:mirror": "npm run build:assets && wrangler dev --local --ip 127.0.0.1 --port 8788 --persist-to .wrangler/mirror",
+    "db:migrate:mirror": "wrangler d1 migrations apply DB --local --persist-to .wrangler/mirror",
+    "bootstrap:admin:mirror": "node bin/bootstrap-admin.mjs --persist-to .wrangler/mirror"
+  },
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
+  },
+  "dependencies": {
+    "@floating-ui/dom": "^1.8.0",
+    "@github/hotkey": "^4.0.1",
+    "@hotwired/stimulus": "^3.2.2",
+    "@hotwired/turbo": "^8.0.23",
+    "@simonwep/pickr": "^1.10.3",
+    "d3": "^7.9.2",
+    "d3-array": "^3.2.5",
+    "d3-sankey": "^0.12.3",
+    "d3-scale": "^4.0.3",
+    "d3-shape": "^3.2.1",
+    "decimal.js": "^10.6.0",
+    "fflate": "^0.8.3",
+    "hono": "^4.13.23",
+    "openai": "^7.66.0",
+    "otpauth": "^9.6.0",
+    "papaparse": "^5.7.1",
+    "yaml": "^2.9.1"
+  }
 }

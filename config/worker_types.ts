@@ -1,0 +1,19 @@
+import type { FinanceCompute } from '../app/services/finance_compute'
+
+export type Scope = 'read' | 'read_write'
+export type User = { id: string; email: string; name: string; role: 'owner' | 'member'; active:number; otp_secret: string | null; theme: 'system' | 'light' | 'dark'; show_sidebar: number; default_period: string; onboarded_at:string|null; goals:string; rule_prompts_disabled:number; rule_prompt_dismissed_at:string|null }
+export type Actor = Pick<User, 'id' | 'email' | 'name' | 'role' | 'theme' | 'show_sidebar' | 'default_period'>
+export type JobMessage = { id: string }
+
+export interface Bindings {
+  DB: D1Database
+  ASSETS: Fetcher
+  COMPUTE: DurableObjectNamespace<FinanceCompute>
+  JOBS: Queue<JobMessage>
+  OPENAI_MODEL?: string
+  OPENAI_API_KEY?: { get(): Promise<string> }
+}
+export type Environment = {
+  Bindings: Bindings
+  Variables: { user: User; sessionDigest: string; sidebarTab?: string; apiScope: Scope; apiKey: { name: string; created_at: string; last_used_at: string | null } | null }
+}

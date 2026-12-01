@@ -1,0 +1,28 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ifinance",
+  "main": "config/routes.tsx",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "dist/assets", "binding": "ASSETS" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "ifinance-dev",
+      "database_id": "00000000-0000-4000-8000-000000000001",
+      "migrations_dir": "db/d1"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "COMPUTE", "class_name": "FinanceCompute" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["FinanceCompute"] }],
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "ifinance-jobs" }],
+    "consumers": [
+      { "queue": "ifinance-jobs", "max_batch_size": 1, "max_retries": 4, "dead_letter_queue": "ifinance-jobs-dead" }
+    ]
+  },
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "vars": { "OPENAI_MODEL": "gpt-6-luna" },
+  "observability": { "enabled": true }
+}

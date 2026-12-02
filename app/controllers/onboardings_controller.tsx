@@ -1,8 +1,9 @@
 import { Hono } from 'hono'
 import type { Environment } from '../../config/worker_types'
-import { first, InputError, required, sql } from '../models/application_record'
+import { first, InputError, optional, required, sql } from '../models/application_record'
 import { csvDateFormats } from '../jobs/application_job'
 import { periods } from '../models/period'
+import { countries } from '../models/countries'
 import { form, redirect, render } from './application_controller'
 import { Buttonish, Dialog } from '../components/DS/buttonish'
 import { Field, Panel, Select } from '../views/layouts/application'
@@ -15,23 +16,44 @@ const goals=[
   ['investments','Track investments'],['optimization','Analyze and optimize accounts'],['reduce_stress','Reduce financial stress or anxiety'],
 ] as const
 
-onboardingRoutes.get('/onboarding',(c)=>render(c,'Welcome',<Dialog title="Welcome to iFinance">
+onboardingRoutes.get('/onboarding',async(c)=>{
+  const family=await first<{country:string}>(c.env.DB,'SELECT country FROM family_preferences WHERE id=1')
+  return render(c,'Welcome',<Dialog title="Welcome to iFinance">
   <p class="text-sm text-secondary mb-4">Let’s set up the basics for your household.</p>
-  <form method="post" action="/onboarding" class="space-y-3">
-    <Field name="name" label="Your name" value={c.get('user').name} required />
-    <Field name="family_name" label="Household name" required />
-    <Buttonish type="submit">Continue</Buttonish>
-  </form>
-</Dialog>,200,{frame:'modal'}))
+  {(() => {
+    const user=c.get('user')
+    const [legacyFirst,...legacyLast]=user.name.split(/\s+/)
+    return <form method="post" action="/onboarding" class="space-y-3">
+      <Field name="first_name" label="First name" value={user.first_name??legacyFirst} required />
+      <Field name="last_name" label="Last name" value={user.last_name??legacyLast.join(' ')} required />
+      {user.role==='owner'&&<><Field name="family_name" label="Household name" required />
+        <Select name="country" label="Country" selected={family?.country ?? 'VN'} required options={countries.map(({value,label})=>({value,label}))} /></>}
+      <Buttonish type="submit">Continue</Buttonish>
+    </form>
+  })()}
+</Dialog>,200,{frame:'modal'})
+})
 
 onboardingRoutes.post('/onboarding',async(c)=>{
   const data=await form(c)
-  const name=required(data.name,'Name',120)
-  const familyName=required(data.family_name,'Household name',120)
-  await c.env.DB.batch([
-    sql(c.env.DB,'UPDATE users SET name=? WHERE id=?',name,c.get('user').id),
-    sql(c.env.DB,'UPDATE family_preferences SET name=? WHERE id=1',familyName),
-  ])
+  const user=c.get('user')
+  let firstName=typeof data.first_name==='string'?optional(data.first_name,'First name',120):user.first_name??null
+  let lastName=typeof data.last_name==='string'?optional(data.last_name,'Last name',120):user.last_name??null
+  if(typeof data.name==='string'&&data.first_name===undefined&&data.last_name===undefined) {
+    const [legacyFirst,...legacyLast]=required(data.name,'Name',120).split(/\s+/)
+    firstName=legacyFirst;lastName=legacyLast.join(' ')||null
+  }
+  const name=[firstName,lastName].filter((part):part is string=>Boolean(part)).join(' ')||user.email
+  const statements=[
+    sql(c.env.DB,'UPDATE users SET name=?,first_name=?,last_name=? WHERE id=?',name,firstName,lastName,user.id),
+  ]
+  if(user.role==='owner') {
+    const country=required(data.country,'Country',2).toUpperCase()
+    if(!countries.some((item)=>item.value===country)) throw new InputError('Select a valid country.')
+    statements.push(sql(c.env.DB,'UPDATE family_preferences SET name=?,country=? WHERE id=1',
+      required(data.family_name,'Household name',120),country))
+  }
+  await c.env.DB.batch(statements)
   return redirect(c,'/onboarding/preferences')
 })
 

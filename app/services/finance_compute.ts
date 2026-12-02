@@ -1,14 +1,23 @@
 import { DurableObject } from 'cloudflare:workers'
-import { date, first, rows, sql, today } from '../models/application_record'
-import { allAccounts, type Account, type Entry } from '../models/ledger'
+import { date, familyCurrency, familyToday, first, rows, sql } from '../models/application_record'
+import { allAccounts, familyAccounts, getAccount, type Account, type Entry } from '../models/ledger'
+import { resolveOpeningBalance } from '../models/account/opening_balance_manager'
+import { forwardHoldings, type HoldingPrice } from '../models/holding/forward_calculator'
 import { Money } from '../../lib/money'
-import { periodDays, periodStart, type PeriodKey } from '../models/period'
+import { latestOnOrBefore, periodDays, periodStart, type PeriodKey } from '../models/period'
 import { hashPassword, verifyPassword } from '../models/user/password.mjs'
 import { writeFamilyExport } from '../jobs/family_data_export_job'
 import type { Bindings } from '../../config/worker_types'
 
 type Rate = { from_currency: string; to_currency: string; date: string; rate: string }
-type Price = { price: string; date: string; security_id: string; ticker: string; name: string; currency: string }
+type RateHistory = Map<string, Rate[]>
+type Price = { price: string | null; date: string | null; security_id: string; ticker: string; name: string; currency: string }
+export type AccountChartView = 'balance'|'cash_balance'|'holdings_balance'
+type GroupChart = { currency: string; favorableDirection: 'up' | 'down' }
+type LedgerRange = { latest_entry: string | null; first_trade: string | null }
+type BalanceSample = { balance: string; cash: string; holdings_value: string }
+type CalculatedAccountBalance = AccountBalance & BalanceSample
+export type ChartPoint = { date: string; value: string; previous: string }
 export type AccountBalance = Account & {
   balance: string
   cash: string
@@ -17,25 +26,68 @@ export type AccountBalance = Account & {
   holdings: { id: string; ticker: string; name: string; quantity: string; price: string | null; currency: string; value: string | null }[]
 }
 export type Dashboard = {
-  assets: string; liabilities: string; net: string; income: string; expenses: string
-  missing: string[]; accounts: AccountBalance[]; trends: { date: string; value: string }[]
+  currency: string; assets: string; liabilities: string; net: string; income: string; expenses: string
+  missing: string[]; accounts: AccountBalance[]; trends: ChartPoint[]
   spent: Record<string, string>
   earned: Record<string, string>
+  history?: BalanceHistoryPoint[]
 }
+export type BalanceHistoryPoint = {
+  date: string
+  assets: string
+  liabilities: string
+  net: string
+  accounts: { id: string; balance: string; cash:string; converted: string | null; classification: 'asset' | 'liability'; active: number;
+    holdings_value: string }[]
+}
+export type AccountActivityBalance = {
+  start_balance:string;start_cash_balance:string;start_non_cash_balance:string
+  cash_inflows:string;cash_outflows:string;non_cash_inflows:string;non_cash_outflows:string
+  cash_adjustments:string;non_cash_adjustments:string;net_market_flows:string
+  end_balance:string;end_cash_balance:string;end_non_cash_balance:string
+}
+const snapshotVersion = 1
 const zero = () => new Money(0)
 type Decimal = ReturnType<typeof zero>
 
-function exchange(rates: Map<string, string>, amount: Decimal, from: string, to: string, day: string) {
-  if (from === to || amount.isZero()) return amount
-  const direct = rates.get(`${from}:${to}:${day}`)
-  return direct ? amount.times(direct) : amount
+function rateHistory(rates:Rate[]):RateHistory {
+  const history:RateHistory=new Map()
+  for(const rate of rates) {
+    const key=`${rate.from_currency}:${rate.to_currency}`
+    const series=history.get(key)??[]
+    series.push(rate)
+    history.set(key,series)
+  }
+  for(const series of history.values()) series.sort((a,b)=>a.date.localeCompare(b.date))
+  return history
 }
 
-async function allLedger(db: D1Database, end: string) {
+function exchangeExact(rates: RateHistory, amount: Decimal, from: string, to: string, day: string) {
+  if (from === to || amount.isZero()) return amount
+  const rate=latestOnOrBefore(rates.get(`${from}:${to}`),day)
+  return rate?.date===day ? amount.times(rate.rate) : amount
+}
+
+function exchangeAtOrBefore(rates:RateHistory,amount:Decimal,from:string,to:string,day:string) {
+  if(from===to||amount.isZero()) return amount
+  const rate=latestOnOrBefore(rates.get(`${from}:${to}`),day)
+  return rate ? amount.times(rate.rate) : amount
+}
+
+function ledgerAmount(amount:Decimal) {
+  return amount.toDecimalPlaces(4).toFixed()
+}
+
+async function allLedger(db: D1Database, end: string, includeFamilyHistory = false) {
   const entries: Entry[] = []
   let cursor = ''
+  const query = includeFamilyHistory
+    ? `SELECT e.* FROM entries e JOIN accounts a ON a.id=e.account_id
+      WHERE a.family_id=(SELECT family_id FROM family_preferences WHERE id=1) AND e.id>?
+        AND (e.date<=? OR e.valuation_type='opening_anchor') ORDER BY e.id LIMIT 1500`
+    : "SELECT * FROM ledger WHERE id > ? AND (date <= ? OR valuation_type='opening_anchor') ORDER BY id LIMIT 1500"
   for (;;) {
-    const chunk = await rows<Entry>(db, 'SELECT * FROM ledger WHERE id > ? AND date <= ? ORDER BY id LIMIT 1500', cursor, end)
+    const chunk = await rows<Entry>(db, query, cursor, end)
     entries.push(...chunk)
     if (chunk.length < 1500) return entries
     cursor = chunk[chunk.length - 1].id
@@ -48,26 +100,97 @@ function dateBefore(day: string, days: number) {
   return value.toISOString().slice(0, 10)
 }
 
-async function calculate(db: D1Database, day: string, month?: string, period: PeriodKey = 'last_30_days', flowPeriod?: PeriodKey, accountId?: string): Promise<Dashboard> {
+function balanceKind(account: Account) {
+  if (account.type === 'investment' || account.type === 'crypto') return 'investment'
+  if (account.type === 'depository' || account.type === 'credit_card') return 'cash'
+  return 'non_cash'
+}
+
+const ledgerRangeColumns = `MAX(date) AS latest_entry,
+  MIN(CASE WHEN kind='trade' AND price IS NOT NULL THEN date END) AS first_trade`
+
+function lastBalanceDate(account: Account, range: LedgerRange | null | undefined, today: string) {
+  const lastEntry = range?.latest_entry ?? today
+  if (balanceKind(account) === 'investment' && range?.first_trade && range.first_trade <= today && today > lastEntry)
+    return today
+  return lastEntry
+}
+
+function startingBalances(account: Account, opening: ReturnType<typeof resolveOpeningBalance>, day: string,
+  current: BalanceSample, previous?: BalanceSample) {
+  const kind = balanceKind(account)
+  if (day === opening.date) {
+    const total = new Money(opening.amount)
+    const nonCash = kind === 'non_cash' ? total : kind === 'investment' ? new Money(current.holdings_value) : zero()
+    return { cash: total.minus(nonCash), nonCash }
+  }
+  const cash = new Money(previous?.cash ?? 0)
+  // Investment balances carry forward raw holdings, even after the generated opening-day value differed.
+  const nonCash = kind === 'investment' ? new Money(previous?.holdings_value ?? 0) : new Money(previous?.balance ?? 0).minus(cash)
+  return { cash, nonCash }
+}
+
+function monthlyDates(start: string, end: string) {
+  const dates = [start]
+  const addMonth=(day:string) => {
+    const [year,month,date]=day.split('-').map(Number)
+    const targetYear=year+Math.floor(month/12)
+    const targetMonth=month%12
+    const targetDay=Math.min(date,new Date(Date.UTC(targetYear,targetMonth+1,0)).getUTCDate())
+    return new Date(Date.UTC(targetYear,targetMonth,targetDay)).toISOString().slice(0,10)
+  }
+  let cursor=start
+  for (;;) {
+    const next=addMonth(cursor)
+    if(next>=end) break
+    dates.push(next)
+    cursor=next
+  }
+  if (dates[dates.length - 1] !== end) dates.push(end)
+  return dates
+}
+
+type ReportOptions = {
+  month?: string; period?: PeriodKey; flowPeriod?: PeriodKey; accountId?: string | string[]; historyDays?: string[]
+  includeTrends?: boolean; includeFamilyHistory?: boolean; chartView?: AccountChartView; groupChart?: GroupChart; holdingSyncDay?: string
+}
+
+async function calculate(db: D1Database, day: string, {
+  month, period = 'last_30_days', flowPeriod, accountId, historyDays, includeTrends = true, includeFamilyHistory = false,
+  chartView = 'balance', groupChart, holdingSyncDay = day,
+}: ReportOptions = {}): Promise<Dashboard> {
   const end = month ? dateBefore(new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 1)).toISOString().slice(0, 10), 1) : day
+  const dataEnd = [end, ...(historyDays ?? [])].reduce((latest, date) => date > latest ? date : latest, end)
   const balanceDay = end > day ? day : end
   const start = flowPeriod ? periodStart(day, flowPeriod) : (month ?? day.slice(0, 7)) + '-01'
-  const [accounts, entries, rates, prices] = await Promise.all([
-    allAccounts(db),
-    allLedger(db, end),
-    rows<Rate>(db, 'SELECT * FROM market_rates WHERE date <= ?', end),
+  // Rails' net worth builder uses daily sampling. Account charts use the period's interval.
+  const trendDays = month || !includeTrends ? [] : periodDays(day, period, accountId === undefined ? 1 : undefined)
+  const [accounts, entries, rates, prices, ranges, currency] = await Promise.all([
+    includeFamilyHistory ? familyAccounts(db) : allAccounts(db),
+    allLedger(db, dataEnd, includeFamilyHistory),
+    rows<Rate>(db, 'SELECT * FROM market_rates WHERE date <= ? OR date = ?', dataEnd, holdingSyncDay),
     rows<Price>(db, `SELECT p.*, s.ticker, s.name, s.currency FROM market_prices p
       JOIN securities s ON s.id = p.security_id WHERE p.date <= ?
-      UNION ALL SELECT NULL, NULL, id, ticker, name, currency FROM securities ORDER BY date DESC`, end),
+      UNION ALL SELECT id, NULL, NULL, ticker, name, currency FROM securities ORDER BY date`, dataEnd),
+    trendDays.length ? rows<LedgerRange & { account_id: string }>(db, `SELECT account_id,${ledgerRangeColumns}
+      FROM ledger GROUP BY account_id`) : [],
+    familyCurrency(db),
   ])
-  const ratesByKey = new Map(rates.map((rate) => [[rate.from_currency, rate.to_currency, rate.date].join(':'), rate.rate]))
+  const selectedAccountIds=accountId===undefined?undefined:Array.isArray(accountId)?accountId:[accountId]
+  if(selectedAccountIds?.length) {
+    const missing=selectedAccountIds.filter((id)=>!accounts.some((account)=>account.id===id))
+    const additional=await Promise.all(missing.map(async(id)=>{try{return await getAccount(db,id)}catch{return undefined}}))
+    accounts.push(...additional.filter((account):account is Account=>account!==undefined))
+  }
+  const ratesByKey = rateHistory(rates)
   const securities = new Map(prices.map((price) => [price.security_id, { ticker: price.ticker, name:price.name, currency: price.currency }]))
-  const pricesBySecurity = new Map<string, Price[]>()
+  const pricesBySecurity = new Map<string, HoldingPrice[]>()
   for (const price of prices) {
-    if (!price.date) continue
+    if (!price.date || price.price === null) continue
     const history = pricesBySecurity.get(price.security_id)
-    if (history) history.push(price)
-    else pricesBySecurity.set(price.security_id, [price])
+    const datedPrice = { date:price.date, price:price.price, currency:price.currency }
+    if (history) history.push(datedPrice)
+    else pricesBySecurity.set(price.security_id, [datedPrice])
   }
   const byAccount = new Map<string, Entry[]>()
   for (const entry of entries) {
@@ -78,52 +201,86 @@ async function calculate(db: D1Database, day: string, month?: string, period: Pe
   const sortedByAccount = new Map([...byAccount].map(([id, list]) => [id, list.sort((a, b) =>
     a.date.localeCompare(b.date) || Number(a.kind === 'valuation') - Number(b.kind === 'valuation') ||
     a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))]))
+  const openings = new Map(accounts.map((account) => [account.id, resolveOpeningBalance(sortedByAccount.get(account.id) ?? [], day)]))
+  const holdingsByAccount = new Map(accounts.map((account) => [account.id,
+    forwardHoldings(sortedByAccount.get(account.id) ?? [], pricesBySecurity, holdingSyncDay,
+      (price, from) => exchangeExact(ratesByKey, price, from, account.currency, holdingSyncDay))]))
 
-  function holdingValue(id: string, qty: Decimal, accountCurrency: string, day: string) {
-    const price = pricesBySecurity.get(id)?.find((item) => item.date <= day)
-    return { price, amount: price ? exchange(ratesByKey, qty.times(price.price), price.currency, accountCurrency, day) : null }
-  }
-
-  function balance(account: Account, asOf: string): AccountBalance {
-    let total = account.opening_date <= asOf ? new Money(account.opening_balance) : zero()
-    const nonCash = ['property', 'vehicle', 'other_asset', 'loan', 'other_liability'].includes(account.type)
-    const units = new Map<string, Decimal>()
+  function balanceSeries(account: Account, dates: string[], includeHoldings = true): CalculatedAccountBalance[] {
+    let total = zero()
+    let opened = false
+    const kind = balanceKind(account)
+    const opening = openings.get(account.id)!
     const missing = new Set<string>()
     const activeEntries = sortedByAccount.get(account.id) ?? []
-    for (const entry of activeEntries) {
-      if (entry.date > asOf) break
-      if (entry.kind === 'trade' && entry.security_id && entry.quantity)
-        units.set(entry.security_id, (units.get(entry.security_id) ?? zero()).plus(entry.quantity))
-      if (entry.date < account.opening_date) continue
+    const holdingsOn = holdingsByAccount.get(account.id)!
+    let entryIndex = 0
+    let holdingsBeforeOpening: Decimal | undefined
+
+    function openAccount(asOf: string) {
+      // Rails seeds opening-day non-cash from that day's holdings. Its generated
+      // closing balance also applies the movement from the preceding day's holdings.
+      if (kind === 'investment' && asOf === opening.date) {
+        const previousDay = dateBefore(opening.date, 1)
+        holdingsBeforeOpening = zero()
+        for (const { amount } of holdingsOn(previousDay)) {
+          if (amount) holdingsBeforeOpening = holdingsBeforeOpening.plus(amount)
+        }
+      }
+      total = new Money(opening.amount)
+      opened = true
+    }
+
+    function apply(entry: Entry) {
+      if (entry.date < opening.date) return
+      const converted = exchangeExact(ratesByKey, new Money(entry.amount), entry.currency, account.currency, entry.date).toDecimalPlaces(4)
       if (entry.kind === 'valuation') {
-        total = new Money(entry.amount)
+        total = converted
         missing.clear()
-        for (const [id, qty] of units) {
-          if (qty.isZero()) continue
-          const { amount } = holdingValue(id, qty, account.currency, entry.date)
+        if (kind !== 'investment') return
+        for (const { id, amount } of holdingsOn(entry.date)) {
           if (amount) total = total.minus(amount)
           else missing.add(securities.get(id)?.ticker ?? id)
         }
-        continue
+        return
       }
-      const converted = exchange(ratesByKey, new Money(entry.amount), entry.currency, account.currency, entry.date)
-      if (nonCash && account.type !== 'loan') continue
+      if (kind === 'non_cash' && account.type !== 'loan') return
       total = account.classification === 'liability' ? total.plus(converted) : total.minus(converted)
     }
-    let value = total
-    const holdings: AccountBalance['holdings'] = []
-    for (const [id, qty] of units) {
-      if (qty.isZero()) continue
-      const security = securities.get(id)
-      if (!security) continue
-      const { price, amount: holdingTotal } = holdingValue(id, qty, account.currency, asOf)
-      holdings.push({ id, ticker: security.ticker, name:security.name, quantity: qty.toFixed(),
-        price: price?.price ?? null, value: holdingTotal?.toFixed() ?? null, currency: account.currency })
-      if (holdingTotal) value = value.plus(holdingTotal)
-      else missing.add(security.ticker)
-    }
-    const inVnd = exchange(ratesByKey, value, account.currency, 'VND', asOf)
-    return { ...account, balance: value.toFixed(), cash: nonCash ? '0' : total.toFixed(), converted: inVnd.toFixed(), pricesMissing: [...missing], holdings }
+
+    return dates.map((asOf) => {
+      while (entryIndex < activeEntries.length && activeEntries[entryIndex].date <= asOf) {
+        const entry = activeEntries[entryIndex++]
+        if (!opened && entry.date >= opening.date) openAccount(asOf)
+        apply(entry)
+      }
+      if (!opened && opening.date <= asOf) openAccount(asOf)
+
+      let holdingsValue = zero()
+      const holdings: AccountBalance['holdings'] = []
+      for (const { id, quantity, price, amount } of holdingsOn(asOf)) {
+        const security = securities.get(id)
+        if (!security) continue
+        if (includeHoldings) holdings.push({ id, ticker: security.ticker, name:security.name, quantity: quantity.toFixed(),
+          price: price?.toFixed() ?? null, value: amount?.toFixed() ?? null, currency: account.currency })
+        if (amount) holdingsValue = holdingsValue.plus(amount)
+        else missing.add(security.ticker)
+      }
+      let value = kind === 'investment' && opened ? total.plus(holdingsValue) : total
+      if (asOf === opening.date && holdingsBeforeOpening !== undefined) {
+        value = value.plus(holdingsValue.minus(holdingsBeforeOpening))
+      }
+      const roundedBalance=new Money(ledgerAmount(value))
+      const roundedCash=new Money(ledgerAmount(total))
+      const householdValue = exchangeExact(ratesByKey, roundedBalance, account.currency, currency, asOf)
+      return { ...account, opening_date: opening.date, opening_balance: opening.amount,
+        balance: roundedBalance.toFixed(), cash: kind === 'non_cash' ? '0' : roundedCash.toFixed(),
+        converted: householdValue.toFixed(), pricesMissing: [...missing], holdings, holdings_value: ledgerAmount(holdingsValue) }
+    })
+  }
+
+  function balance(account: Account, asOf: string): AccountBalance {
+    return balanceSeries(account, [asOf])[0]
   }
 
   let assets = zero()
@@ -133,21 +290,25 @@ async function calculate(db: D1Database, day: string, month?: string, period: Pe
   const spent: Record<string, string> = {}
   const earned: Record<string, string> = {}
   const missing = new Set<string>()
-  const balances = accounts.map((account) => balance(account, balanceDay))
-  const activeIds = new Set(balances.filter((account) => account.active).map((account) => account.id))
-  for (const account of balances.filter((account) => account.active)) {
+  const historyBalances = historyDays?.length
+    ? new Map(accounts.map((account) => [account.id, balanceSeries(account, historyDays)]))
+    : undefined
+  const currentHistoryIndex = historyDays?.findIndex((date) => date === balanceDay) ?? -1
+  const balances = accounts.map((account) => currentHistoryIndex >= 0
+    ? historyBalances!.get(account.id)![currentHistoryIndex]
+    : balance(account, balanceDay))
+  const visibleBalances=balances.filter((account)=>account.status==='active'||account.status==='draft')
+  const activeIds = new Set(visibleBalances.map((account) => account.id))
+  for (const account of visibleBalances) {
     if (account.classification === 'asset') assets = assets.plus(account.converted ?? 0)
     else liabilities = liabilities.plus(account.converted ?? 0)
     for (const reason of account.pricesMissing) missing.add(`${account.name}: ${reason}`)
   }
-  const accountsById = new Map(accounts.map((account) => [account.id, account]))
-  const receivingLoans = new Set(entries.filter((entry) => entry.transfer_id && entry.amount.startsWith('-') &&
-    accountsById.get(entry.account_id)?.type === 'loan').map((entry) => entry.transfer_id))
   for (const entry of entries) {
-    const debtPayment = entry.transfer_id && !entry.amount.startsWith('-') && receivingLoans.has(entry.transfer_id)
-    if ((entry.kind !== 'transaction' && !debtPayment) || entry.excluded || entry.date < start || !activeIds.has(entry.account_id))
+    if (!['transaction','transfer'].includes(entry.kind) || ['funds_movement','cc_payment','one_time'].includes(entry.transaction_kind) ||
+      entry.excluded || entry.date < start || entry.date > end || !activeIds.has(entry.account_id))
       continue
-    const converted = exchange(ratesByKey, new Money(entry.amount), entry.currency, 'VND', entry.date)
+    const converted = exchangeExact(ratesByKey, new Money(entry.amount), entry.currency, currency, entry.date)
     if (converted.isNegative()) {
       income = income.plus(converted.abs())
       const id = entry.category_id ?? 'uncategorized'
@@ -158,17 +319,67 @@ async function calculate(db: D1Database, day: string, month?: string, period: Pe
       spent[id] = new Money(spent[id] ?? 0).plus(converted).toFixed()
     }
   }
-  const chartAccounts = accounts.filter((a) => accountId ? a.id === accountId : a.active)
-  const trends = month ? [] : periodDays(day, period).map((date) => {
-    const value = chartAccounts.reduce((sum, a) => {
-      const snapshot = balance(a, date)
-      if (accountId) return sum.plus(snapshot.balance)
-      return a.classification === 'asset' ? sum.plus(snapshot.converted ?? 0) : sum.minus(snapshot.converted ?? 0)
-    }, zero())
-    return { date, value: value.toFixed() }
-  })
-  return { assets: assets.toFixed(), liabilities: liabilities.toFixed(), net: assets.minus(liabilities).toFixed(),
-    income: income.toFixed(), expenses: expenses.toFixed(), missing: [...missing].slice(0, 100), accounts: balances, trends, spent, earned }
+  const chartAccounts = accounts.filter((a) => selectedAccountIds ? selectedAccountIds.includes(a.id) : (a.status==='active'||a.status==='draft'))
+  const rangeByAccount = new Map(ranges.map((range) => [range.account_id, range]))
+  const trendTotals = trendDays.map(zero)
+  const trendStartingTotals = trendDays.map(zero)
+  if (trendDays.length) {
+    const chartCurrency = groupChart?.currency ?? (selectedAccountIds ? undefined : currency)
+    const positiveClass = groupChart?.favorableDirection === 'down' ? 'liability' : 'asset'
+    for (const account of chartAccounts) {
+      const opening = openings.get(account.id)!
+      const lastObservation = lastBalanceDate(account, rangeByAccount.get(account.id), day)
+      const observationDays = trendDays.map((date) => date > lastObservation ? lastObservation : date)
+      const observed = new Map(observationDays.filter((date) => date >= opening.date)
+        .map((date) => [date, dateBefore(date, 1)]))
+      const neededDays = [...new Set([...observed.keys(), ...observed.values()])].sort()
+      const snapshots = new Map(balanceSeries(account, neededDays, false).map((balance, index) => [neededDays[index], balance]))
+      observationDays.forEach((observedDay, index) => {
+        if (observedDay < opening.date) return
+        const snapshot = snapshots.get(observedDay)!
+        const start = startingBalances(account, opening, observedDay, snapshot, snapshots.get(observed.get(observedDay)!))
+        let value = new Money(snapshot.balance)
+        let previous = start.cash.plus(start.nonCash)
+        if (chartView === 'cash_balance') {
+          value = new Money(snapshot.cash)
+          previous = start.cash
+        } else if (chartView === 'holdings_balance') {
+          value = account.classification === 'asset' ? value.minus(snapshot.cash) : zero()
+          previous = account.classification === 'asset' ? start.nonCash : zero()
+        }
+        if (chartCurrency) {
+          value = exchangeAtOrBefore(ratesByKey, value, account.currency, chartCurrency, trendDays[index])
+          previous = exchangeAtOrBefore(ratesByKey, previous, account.currency, chartCurrency, trendDays[index])
+          if (account.classification !== positiveClass) {
+            value = value.negated()
+            previous = previous.negated()
+          }
+        }
+        trendTotals[index] = trendTotals[index].plus(value)
+        trendStartingTotals[index] = trendStartingTotals[index].plus(previous)
+      })
+    }
+  }
+  const trends = trendDays.map((date, index) => ({ date, value: trendTotals[index].toFixed(), previous: trendStartingTotals[index].toFixed() }))
+  const history = historyDays && historyBalances ? historyDays.map((date, index) => {
+    let historicalAssets = zero()
+    let historicalLiabilities = zero()
+    const historicalAccounts = accounts.map((account) => {
+      const point = historyBalances.get(account.id)![index]
+      const converted=exchangeAtOrBefore(ratesByKey,new Money(point.balance),account.currency,currency,date)
+      if(account.status==='active'||account.status==='draft') {
+        if (point.classification === 'asset') historicalAssets = historicalAssets.plus(converted)
+        else historicalLiabilities = historicalLiabilities.plus(converted)
+      }
+      return { id: point.id, balance: point.balance, cash:point.cash, converted: converted.toFixed(), classification: point.classification,
+        active: point.active, holdings_value: point.holdings_value }
+    })
+    return { date, assets: historicalAssets.toFixed(), liabilities: historicalLiabilities.toFixed(),
+      net: historicalAssets.minus(historicalLiabilities).toFixed(), accounts: historicalAccounts }
+  }) : undefined
+  return { currency, assets: assets.toFixed(), liabilities: liabilities.toFixed(), net: assets.minus(liabilities).toFixed(),
+    income: income.toFixed(), expenses: expenses.toFixed(), missing: [...missing].slice(0, 100), accounts: balances, trends, spent, earned,
+    ...(history ? { history } : {}) }
 }
 
 export class FinanceCompute extends DurableObject<Bindings> {
@@ -190,8 +401,8 @@ export class FinanceCompute extends DurableObject<Bindings> {
   }
 
   async report(month?: string): Promise<Dashboard> {
-    const day = today()
-    if (month) return calculate(this.env.DB, day, month)
+    const day = await familyToday(this.env.DB)
+    if (month) return calculate(this.env.DB, day, { month })
     if (this.refresh) return this.refresh
     this.refresh = this.regenerate(day)
     try { return await this.refresh } finally { this.refresh = undefined }
@@ -199,28 +410,130 @@ export class FinanceCompute extends DurableObject<Bindings> {
 
   async reportAt(day:string): Promise<Dashboard> {
     const selected=date(day)
-    if(selected===today()) return this.report()
-    return calculate(this.env.DB,selected)
+    const holdingSyncDay = await familyToday(this.env.DB)
+    if (selected === holdingSyncDay) return this.report()
+    return calculate(this.env.DB, selected, { holdingSyncDay })
   }
 
-  dashboard(period: PeriodKey, flowPeriod: PeriodKey, accountId?: string) {
-    return calculate(this.env.DB, today(), undefined, period, flowPeriod, accountId)
+  async accountsById(ids:string[]) {
+    const selected=[...new Set(ids)]
+    if(!selected.length) return []
+    const report = await calculate(this.env.DB, await familyToday(this.env.DB), { accountId:selected, includeTrends:false })
+    return report.accounts.filter((account)=>selected.includes(account.id))
+  }
+
+  async accountActivityBalances(accountId:string,days:string[]):Promise<Record<string,AccountActivityBalance|null>> {
+    const selected=[...new Set(days.map((day)=>date(day)))].sort()
+    if(!selected.length) return {}
+    const account=await first<Account>(this.env.DB,'SELECT * FROM visible_accounts WHERE id=?',accountId)
+    if(!account) return Object.fromEntries(selected.map((day)=>[day,null]))
+    const balanceDates=[...new Set(selected.flatMap((day)=>[dateBefore(day,1),day]))].sort()
+    const today = await familyToday(this.env.DB)
+    const [report,activityEntries,ledgerRange]=await Promise.all([
+      calculate(this.env.DB, today, { accountId, historyDays:balanceDates, includeTrends:false }),
+      rows<{date:string;kind:'transaction'|'transfer'|'trade';amount:string;rate:string|null}>(this.env.DB,`SELECT e.date,e.kind,e.amount,r.rate
+        FROM ledger e LEFT JOIN market_rates r ON r.date=e.date AND r.from_currency=e.currency AND r.to_currency=?
+        WHERE e.account_id=? AND e.date IN (SELECT value FROM json_each(?))
+          AND e.kind IN ('transaction','transfer','trade') ORDER BY e.date,e.created_at,e.id`,
+        account.currency,accountId,JSON.stringify(selected)),
+      first<LedgerRange>(this.env.DB, `SELECT ${ledgerRangeColumns} FROM ledger WHERE account_id=?`, accountId),
+    ])
+    const computedAccount = report.accounts.find((row) => row.id === accountId)
+    if (!computedAccount) return Object.fromEntries(selected.map((day) => [day, null]))
+    const opening = { date: computedAccount.opening_date, amount: computedAccount.opening_balance }
+    const points=new Map((report.history??[]).map((point)=>[
+      point.date,point.accounts.find((row)=>row.id===accountId),
+    ]))
+    const entriesByDate=new Map<string,typeof activityEntries>()
+    for(const entry of activityEntries) {
+      const list=entriesByDate.get(entry.date)??[]
+      list.push(entry);entriesByDate.set(entry.date,list)
+    }
+    const zero=()=>new Money(0)
+    const fixed=(value:Decimal)=>ledgerAmount(value)
+    const result:Record<string,AccountActivityBalance|null>={}
+    const kind = balanceKind(account)
+    const nonCash = kind === 'non_cash'
+    const investment = kind === 'investment'
+    const latestBalanceDate = lastBalanceDate(account, ledgerRange, today)
+    const flowsFactor=account.classification==='asset'?1:-1
+    for(const day of selected) {
+      if(day<opening.date || day>latestBalanceDate) { result[day]=null;continue }
+      const current=points.get(day)
+      if(!current) { result[day]=null;continue }
+      const previous=points.get(dateBefore(day,1))
+      const endBalance=new Money(current.balance),endCash=new Money(current.cash)
+      const endNonCash=endBalance.minus(endCash)
+      const { cash: startCash, nonCash: startNonCash } = startingBalances(account, opening, day, current, previous)
+      let transactionInflows=zero(),transactionOutflows=zero()
+      let tradeInflows=zero(),tradeOutflows=zero()
+      for(const entry of entriesByDate.get(day)??[]) {
+        const amount=new Money(entry.amount).times(entry.rate??1).toDecimalPlaces(4)
+        if(entry.kind==='trade') {
+          if(amount.isNegative()) tradeInflows=tradeInflows.plus(amount)
+          else tradeOutflows=tradeOutflows.plus(amount)
+        } else if(amount.isNegative()) transactionInflows=transactionInflows.plus(amount)
+        else transactionOutflows=transactionOutflows.plus(amount)
+      }
+      let cashInflows=zero(),cashOutflows=zero(),nonCashInflows=zero(),nonCashOutflows=zero()
+      if(nonCash&&account.type==='loan') {
+        nonCashInflows=transactionInflows.abs();nonCashOutflows=transactionOutflows
+      } else if(!nonCash) {
+        cashInflows=transactionInflows.abs().plus(tradeInflows.abs())
+        cashOutflows=transactionOutflows.plus(tradeOutflows)
+        nonCashOutflows=tradeInflows.abs();nonCashInflows=tradeOutflows
+      }
+      const netCashFlow=cashInflows.minus(cashOutflows)
+      const netNonCashFlow=nonCashInflows.minus(nonCashOutflows)
+      const netMarketFlows = investment
+        ? new Money(current.holdings_value).minus(previous?.holdings_value ?? 0).minus(netNonCashFlow)
+        : zero()
+      const cashAdjustments=nonCash?zero():endCash.minus(startCash).minus(netCashFlow.times(flowsFactor))
+      const nonCashAdjustments=nonCash?endNonCash.minus(startNonCash).minus(netNonCashFlow.times(flowsFactor)):zero()
+      result[day]={
+        start_balance:fixed(startCash.plus(startNonCash)),start_cash_balance:fixed(startCash),start_non_cash_balance:fixed(startNonCash),
+        cash_inflows:fixed(cashInflows),cash_outflows:fixed(cashOutflows),non_cash_inflows:fixed(nonCashInflows),non_cash_outflows:fixed(nonCashOutflows),
+        cash_adjustments:fixed(cashAdjustments),non_cash_adjustments:fixed(nonCashAdjustments),net_market_flows:fixed(netMarketFlows),
+        end_balance:fixed(endBalance),end_cash_balance:fixed(endCash),end_non_cash_balance:fixed(endNonCash),
+      }
+    }
+    return result
+  }
+
+  async reportWithHistory(startDate: string): Promise<Dashboard> {
+    const day = await familyToday(this.env.DB)
+    return calculate(this.env.DB, day, { historyDays:monthlyDates(date(startDate), day), includeTrends:false })
+  }
+
+  async dashboard(period: PeriodKey, flowPeriod: PeriodKey, accountId?: string, chartView:AccountChartView='balance') {
+    return calculate(this.env.DB, await familyToday(this.env.DB), { period, flowPeriod, accountId, chartView })
+  }
+
+  async accountGroupTrend(ids: string[], chart: GroupChart) {
+    if (!ids.length) return []
+    const report = await calculate(this.env.DB, await familyToday(this.env.DB), { accountId:ids, groupChart:chart })
+    return report.trends
   }
 
   async writeFamilyExport(id: string, createdAt: string) {
-    const report = await this.report()
-    await writeFamilyExport(this.env, id, createdAt, Object.fromEntries(report.accounts.map((account) => [account.id, account.balance])))
+    const report = await calculate(this.env.DB, await familyToday(this.env.DB), { includeTrends:false, includeFamilyHistory:true })
+    await writeFamilyExport(this.env, id, createdAt, Object.fromEntries(report.accounts.map((account) =>
+      [account.id, { balance:account.balance,cash:account.cash }])))
   }
 
   private async regenerate(day: string) {
     const db = this.env.DB
-    const current = await first<{ revision: number; data: string | null; version: number }>(db, `SELECT l.revision,
-      s.data, s.revision AS version FROM ledger_revision l LEFT JOIN snapshots s ON s.id = ? WHERE l.id = 1`, day)
-    if (current?.data && current.revision === current.version) return JSON.parse(current.data) as Dashboard
+    const current = await first<{ revision: number; data: string | null; version: number; currency: string }>(db, `SELECT l.revision,
+      s.data, s.revision AS version, COALESCE(f.currency, 'VND') AS currency FROM ledger_revision l
+      LEFT JOIN snapshots s ON s.id=? LEFT JOIN family_preferences f ON f.id=1 WHERE l.id=1`, day)
+    if (current?.data && current.revision === current.version) {
+      const cached = JSON.parse(current.data) as { version?: number; report?: Dashboard }
+      if (cached.version === snapshotVersion && cached.report?.currency === current.currency) return cached.report
+    }
     const data = await calculate(db, day)
     await sql(db, `INSERT INTO snapshots(id,revision,data) VALUES (?,?,?)
       ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,data=excluded.data
-      WHERE excluded.revision >= snapshots.revision`, day, current?.revision ?? 0, JSON.stringify(data)).run()
+      WHERE excluded.revision >= snapshots.revision`, day, current?.revision ?? 0, JSON.stringify({ version:snapshotVersion, report:data })).run()
     return data
   }
 }

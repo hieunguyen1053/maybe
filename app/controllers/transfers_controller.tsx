@@ -1,109 +1,112 @@
-import { Hono, type Context } from 'hono'
-import { Buttonish, Dialog } from '../components/DS/buttonish'
+import { Hono } from 'hono'
+import { Dialog } from '../components/DS/buttonish'
+import { ActivityEntry } from '../components/UI/account/activity_entry'
+import { familyToday, first, InputError, rows, sql, touchLedger } from '../models/application_record'
+import { familyAccounts, saveTransfer, transferEntries, type Category } from '../models/ledger'
 import { unmatchTransfer } from '../models/transfer/matcher'
-import { TransactionTypeTabs } from '../views/transactions/new'
-import { first, InputError, rows, sql, today, touchLedger } from '../models/application_record'
-import { form, redirect, render } from './application_controller'
-import { allAccounts, saveTransfer, type Entry } from '../models/ledger'
+import { TransactionRow } from '../views/transactions/_table'
+import { TransferForm, type TransferDraft } from '../views/transfers/_form'
+import { TransferDrawer, type TransferLeg } from '../views/transfers/show'
+import { backPath, form, noticePath, redirect, render, type AppContext } from './application_controller'
 import type { Environment } from '../../config/worker_types'
-import { accountOptions, Field, Select } from '../views/layouts/application'
-import { formatMoney, Money } from '../../lib/money'
 
 export const transferRoutes = new Hono<Environment>()
+const streamType = 'text/vnd.turbo-stream.html'
+const streamHeaders = { 'Content-Type': streamType + '; charset=UTF-8', Vary: 'Accept' }
 
-transferRoutes.get('/transfers/new', async (c) => {
-  const accounts=await allAccounts(c.env.DB)
-  return render(c, 'New transfer', <Dialog title="New transfer">
-    <TransactionTypeTabs active="transfer" />
-    {accounts.length>=2 ? <form method="post" action="/transfers" data-turbo-frame="_top" class="space-y-4">
-      <Select name="from_account_id" label="From" required placeholder="Select an account" options={accountOptions(accounts)} />
-      <Select name="to_account_id" label="To" required placeholder="Select an account" options={accountOptions(accounts)} />
-      <Field name="amount" label="Amount" inputMode="decimal" required />
-      <Field name="date" label="Date" type="date" value={today()} required />
-      <Buttonish type="submit">Save</Buttonish>
-    </form> : <a class="button" href="/accounts/new" data-turbo-frame="modal">New account</a>}
-  </Dialog>,200,{frame:'modal'})
-})
+async function transferModal(c: AppContext, draft?: TransferDraft, error?: string) {
+  const [accounts, today] = await Promise.all([familyAccounts(c.env.DB), familyToday(c.env.DB)])
+  const modal = <Dialog title="New transfer"><TransferForm accounts={accounts} today={today} draft={draft} error={error} /></Dialog>
+  if (error && c.req.header('Turbo-Frame') !== 'modal' && c.req.header('Accept')?.includes(streamType)) {
+    return c.html(<turbo-stream action="replace" target="modal"><template>{modal}</template></turbo-stream>, 422, streamHeaders)
+  }
+  return render(c, 'New transfer', modal, error ? 422 : 200, { frame:'modal' })
+}
+
+async function getTransfer(db: D1Database, id: string) {
+  const transfer = await first<{ notes: string | null; inflow_entry_id: string | null; outflow_entry_id: string | null }>(
+    db, 'SELECT notes,inflow_entry_id,outflow_entry_id FROM transfers WHERE id=?', id)
+  if (!transfer) throw new InputError('Transfer not found.', 404)
+  const entries = await rows<TransferLeg>(db, `SELECT e.*,a.name AS account_name,a.type AS account_type,a.classification AS account_classification
+    FROM entries e JOIN accounts a ON a.id=e.account_id WHERE e.transfer_id=?
+      AND a.family_id=(SELECT family_id FROM family_preferences WHERE id=1)`, id)
+  const outflow = entries.find((entry) => transfer.outflow_entry_id ? entry.id === transfer.outflow_entry_id : !entry.amount.startsWith('-'))
+  const inflow = entries.find((entry) => transfer.inflow_entry_id ? entry.id === transfer.inflow_entry_id : entry.amount.startsWith('-'))
+  if (!outflow || !inflow) throw new InputError('Transfer not found.', 404)
+  return { outflow, inflow, notes:transfer.notes }
+}
+
+transferRoutes.get('/transfers/new', (c) => transferModal(c))
 
 transferRoutes.get('/transfers/:id', async (c) => {
-  const id=c.req.param('id')
-  const transfer=await first<{id:string;name:string;date:string;notes:string|null;source:string;payment_type:string}>(
-    c.env.DB,'SELECT * FROM transfers WHERE id=?',id)
-  if(!transfer) return c.notFound()
-  const entries=await rows<Entry & {account_name:string;account_type:string}>(c.env.DB,
-    'SELECT e.*,a.name AS account_name,a.type AS account_type FROM entries e JOIN accounts a ON a.id=e.account_id WHERE e.transfer_id=?',id)
-  const outflow=entries.find((entry)=>!entry.amount.startsWith('-'))
-  const inflow=entries.find((entry)=>entry.amount.startsWith('-'))
-  if(!outflow || !inflow) throw new InputError('Transfer details are incomplete.')
-  const category=await first<{id:string;name:string}>(c.env.DB,'SELECT id,name FROM categories WHERE id=?',outflow.category_id)
-  const categories=(await rows<{id:string;name:string}>(c.env.DB,"SELECT id,name FROM categories WHERE classification='expense' ORDER BY name"))
-    .map((category)=>({value:category.id,label:category.name}))
-  const title=formatMoney(new Money(inflow.amount).abs(),inflow.currency)
-  return render(c, 'Transfer', <Dialog title={title} subtitle={transfer.name} variant="drawer">
-    <div class="space-y-4">
-      <section class="pb-4 px-3 pt-2 text-sm space-y-3 text-primary">
-        <div class="space-y-3">
-          <dl class="flex items-center gap-2 justify-between"><dt class="text-secondary">From</dt>
-            <dd class="font-medium"><a href={'/accounts/'+outflow.account_id}>{outflow.account_name}</a></dd></dl>
-          <dl class="flex items-center gap-2 justify-between"><dt class="text-secondary">Date</dt><dd class="font-medium">{new Date(outflow.date + 'T00:00:00Z').toLocaleDateString('en-US',{year:'numeric',month:'long',day:'numeric',timeZone:'UTC'})}</dd></dl>
-          <dl class="flex items-center gap-2 justify-between"><dt class="text-secondary">Amount</dt>
-            <dd class="font-medium text-red-500">{formatMoney(outflow.amount,outflow.currency)}</dd></dl>
-        </div>
-        <hr class="border-tertiary my-2" />
-        <div class="space-y-3">
-          <dl class="flex items-center gap-2 justify-between"><dt class="text-secondary">To</dt>
-            <dd class="font-medium"><a href={'/accounts/'+inflow.account_id}>{inflow.account_name}</a></dd></dl>
-          <dl class="flex items-center gap-2 justify-between"><dt class="text-secondary">Date</dt><dd class="font-medium">{new Date(inflow.date + 'T00:00:00Z').toLocaleDateString('en-US',{year:'numeric',month:'long',day:'numeric',timeZone:'UTC'})}</dd></dl>
-          <dl class="flex items-center gap-2 justify-between"><dt class="text-secondary">Amount</dt>
-            <dd class="font-medium text-green-500">+{formatMoney(new Money(inflow.amount).abs(),inflow.currency)}</dd></dl>
-        </div>
-      </section>
-      <details class="group" open><summary class="px-3 py-2 rounded-xl cursor-pointer bg-surface text-sm font-medium">Details</summary>
-        <form method="post" action={'/transfers/'+id} data-turbo-frame="_top" data-controller="auto-submit-form" class="space-y-2 mt-3">
-          <input type="hidden" name="_method" value="patch" />
-          {transfer.payment_type==='loan_payment' && <Select name="transfer[category_id]" label="Category" options={categories}
-            placeholder="Uncategorized" selected={category?.id} data-auto-submit-form-target="auto" />}
-          <div class="form-field"><label class="form-field__label" for="transfer_notes">Notes</label>
-            <textarea class="form-field__input" id="transfer_notes" name="transfer[notes]" rows={5} data-auto-submit-form-target="auto">{transfer.notes ?? ''}</textarea></div>
-        </form>
-      </details>
-      <details class="group"><summary class="px-3 py-2 rounded-xl cursor-pointer bg-surface text-sm font-medium">Settings</summary>
-        <div class="pb-4"><div class="flex items-center justify-between gap-2 p-3">
-          <div class="text-sm space-y-1"><h4 class="text-primary">Delete transfer</h4>
-            <p class="text-secondary">This permanently deletes the transfer and affects historical balances.</p></div>
-          <form method="post" action={'/transfers/'+id} data-turbo-frame="_top">
-            <input type="hidden" name="_method" value="delete" /><button type="submit" class="rounded-lg px-3 py-2 whitespace-nowrap text-red-500 text-sm font-medium border border-secondary">Delete</button>
-          </form>
-        </div></div>
-      </details>
-    </div>
-  </Dialog>,200,{frame:'drawer'})
+  const id = c.req.param('id')
+  const transfer = await getTransfer(c.env.DB, id)
+  const categories = transfer.inflow.account_type === 'loan' ? await rows<Category>(c.env.DB,
+    "SELECT * FROM categories WHERE classification='expense' ORDER BY name COLLATE NOCASE") : []
+  return render(c, 'Transfer', <TransferDrawer id={id} {...transfer} categories={categories} />, 200, { frame:'drawer' })
 })
 
 transferRoutes.post('/transfers', async (c) => {
-  await saveTransfer(c.env.DB,await form(c))
-  return redirect(c,'/transactions','Transfer created')
+  const data = await form(c)
+  function field(name: keyof TransferDraft) {
+    const value = data[`transfer[${name}]`] ?? data[name]
+    return typeof value === 'string' ? value : undefined
+  }
+  const draft: TransferDraft = {
+    from_account_id:field('from_account_id'), to_account_id:field('to_account_id'), date:field('date'), amount:field('amount'),
+  }
+  try {
+    await saveTransfer(c.env.DB, draft)
+  } catch (error) {
+    if (!(error instanceof InputError) || error.status !== 422 || c.req.header('Accept')?.includes('application/json')) throw error
+    return transferModal(c, draft, error.message)
+  }
+
+  const destination = backPath(c, '/transactions')
+  if (c.req.header('Accept')?.includes(streamType)) {
+    return c.html(<turbo-stream action="redirect" target={noticePath(destination, 'Transfer created')}><template></template></turbo-stream>, 200, streamHeaders)
+  }
+  return redirect(c, destination, 'Transfer created')
 })
-async function updateTransfer(c: Context<Environment>, id: string, data: Record<string,string|string[]>) {
-  const transfer=await first<{source:string}>(c.env.DB,'SELECT source FROM transfers WHERE id=?',id)
-  if(!transfer) return c.notFound()
-  const category=typeof data['transfer[category_id]']==='string' ? data['transfer[category_id]'] : undefined
-  const notes=typeof data['transfer[notes]']==='string' ? data['transfer[notes]'] : undefined
-  const statements=[]
-  if(category!==undefined) statements.push(sql(c.env.DB, "UPDATE entries SET category_id=?,category_locked=1 WHERE transfer_id=? AND amount_key>'10000000000000000000'", category===''?null:category,id))
-  if(notes!==undefined) statements.push(sql(c.env.DB,'UPDATE transfers SET notes=? WHERE id=?',notes,id))
-  if(statements.length) await c.env.DB.batch([...statements,touchLedger(c.env.DB)])
-  return redirect(c,'/transactions','Transfer updated')
+
+async function updateTransfer(c: AppContext, id: string, data: Record<string, string | string[]>) {
+  const db = c.env.DB
+  const { outflow } = await getTransfer(db, id)
+  const destination = backPath(c, '/transactions')
+  if (data['transfer[status]'] === 'rejected') {
+    await unmatchTransfer(db, id, true)
+    return redirect(c, destination, 'Transfer updated')
+  }
+
+  const category = data['transfer[category_id]'] || null
+  const notes = data['transfer[notes]'] ?? null
+  if (Array.isArray(category) || Array.isArray(notes)) throw new InputError('Invalid transfer details.')
+  const confirmed = data['transfer[status]'] === 'confirmed'
+  await db.batch([
+    sql(db, 'UPDATE transfers SET notes=?,status=CASE WHEN ? THEN \'confirmed\' ELSE status END WHERE id=?', notes, Number(confirmed), id),
+    sql(db, 'UPDATE entries SET category_id=? WHERE id=? AND transfer_id=?', category, outflow.id, id),
+    touchLedger(db),
+  ])
+  if (c.req.header('Accept')?.includes(streamType)) {
+    const entries = await transferEntries(db, id)
+    const accountActivity = /^\/accounts\/[^/?]+(?:\?|$)/.test(destination)
+    return c.html(<>{entries.map((entry) => <turbo-stream action="replace" target={`entry_${entry.id}`}>
+      <template>{accountActivity ? <ActivityEntry entry={entry} /> : <TransactionRow entry={entry} />}</template>
+    </turbo-stream>)}</>, 200, streamHeaders)
+  }
+  return redirect(c, destination, 'Transfer updated')
 }
-async function deleteTransfer(c: Context<Environment>, id: string) {
-  await unmatchTransfer(c.env.DB,id)
-  return redirect(c,'/transactions','Transfer deleted')
+
+async function removeTransfer(c: AppContext, id: string) {
+  await getTransfer(c.env.DB, id)
+  await unmatchTransfer(c.env.DB, id)
+  return redirect(c, backPath(c, '/transactions'), 'Transfer removed')
 }
-transferRoutes.on(['PUT','PATCH','POST'], '/transfers/:id', async (c) => {
-  const id=c.req.param('id'), data=await form(c)
-  if(data._method==='delete') return deleteTransfer(c,id)
-  return updateTransfer(c,id,data)
+
+transferRoutes.on(['PUT', 'PATCH', 'POST'], '/transfers/:id', async (c) => {
+  const id = c.req.param('id')
+  const data = await form(c)
+  if (data._method === 'delete') return removeTransfer(c, id)
+  return updateTransfer(c, id, data)
 })
-transferRoutes.delete('/transfers/:id', async (c) => {
-  return deleteTransfer(c,c.req.param('id'))
-})
+transferRoutes.delete('/transfers/:id', (c) => removeTransfer(c, c.req.param('id')))

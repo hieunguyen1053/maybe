@@ -1,31 +1,24 @@
-import type { AccountBalance, Dashboard } from '../../services/finance_compute'
+import type { AccountBalance, ChartPoint, Dashboard } from '../../services/finance_compute'
 import { Buttonish, FilledIcon, Icon, TurboFrame } from '../../components/DS/buttonish'
 import { accountables } from '../../models/account/accountable'
-import { periods, type PeriodKey } from '../../models/period'
+import type { SankeyData } from '../../models/income_statement/cashflow_sankey'
+import { periods, shiftDate, type PeriodKey } from '../../models/period'
+import { moneyTrend } from '../../models/trend'
 import { formatMoney, Money } from '../../../lib/money'
 import { AccountLogo } from '../accounts/_account_sidebar_tabs'
+import { displayLongDate } from '../layouts/application'
+import { TrendChange } from '../shared/_trend_change'
 
-export type ChartPoint = { date: string; value: string }
-
-export function chartSeries(points: ChartPoint[], currency = 'VND') {
+export function chartSeries(points: ChartPoint[], currency = 'VND', favorableDirection: 'up' | 'down' = 'up') {
   function money(amount: string) { return { amount, currency, formatted: formatMoney(amount, currency) } }
-  function trend(current: string, previous: string) {
-    const change = new Money(current).minus(previous)
-    const base = new Money(previous)
-    return {
-      current: money(current), previous: money(previous), value: money(change.toFixed()),
-      color: change.isZero() ? 'var(--color-gray)' : change.gt(0) ? 'var(--color-success)' : 'var(--color-destructive)',
-      percent_formatted: base.isZero() ? (change.isZero() ? '0.0%' : '＋∞') : change.div(base).times(100).toFixed(1) + '%',
-      icon: change.isZero() ? 'minus' : change.gt(0) ? 'arrow-up' : 'arrow-down',
-    }
-  }
   return {
     start_date: points[0]?.date,
     end_date: points.at(-1)?.date,
-    trend: trend(points.at(-1)?.value ?? '0', points[0]?.value ?? '0'),
-    values: points.map((point, index) => ({
-      date: point.date, date_formatted: new Intl.DateTimeFormat('en', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(point.date + 'T00:00:00Z')),
-      value: money(point.value), trend: trend(point.value, points[index - 1]?.value ?? point.value),
+    interval: points.length > 1 && shiftDate(points[0].date, 7) === points[1].date ? '1 week' : '1 day',
+    trend: moneyTrend(points.at(-1)?.value ?? '0', points[0]?.value ?? '0', currency, favorableDirection),
+    values: points.map((point) => ({
+      date: point.date, date_formatted: displayLongDate(point.date),
+      value: money(point.value), trend: moneyTrend(point.value, point.previous, currency, favorableDirection),
     })),
   }
 }
@@ -40,13 +33,13 @@ function SelectPeriod({ period, name }: { period: PeriodKey; name: 'period' | 'c
 }
 
 function NetWorthChart({ report, period }: { report: Dashboard; period: PeriodKey }) {
-  const series = chartSeries(report.trends)
+  const series = chartSeries(report.trends, report.currency)
   return <div id="net-worth-chart">
     <div class="flex justify-between gap-4 px-4">
       <div class="space-y-2"><div class="space-y-2">
         <div class="flex items-center gap-2"><p class="text-sm text-secondary font-medium">Net Worth</p></div>
         <p class="text-primary -space-x-0.5 text-3xl font-medium">{series.trend.current.formatted}</p>
-        <p class="text-sm text-secondary"><span style={`color:${series.trend.color}`}>{series.trend.value.formatted} ({series.trend.percent_formatted})</span> {periods[period][1]}</p>
+        <TrendChange trend={series.trend} comparison={periods[period][1]} />
       </div></div>
       <SelectPeriod name="period" period={period} />
     </div>
@@ -55,30 +48,30 @@ function NetWorthChart({ report, period }: { report: Dashboard; period: PeriodKe
   </div>
 }
 
-function GroupWeight({ weight, color }: { weight: number; color: string }) {
+function GroupWeight({ weight, color }: { weight: InstanceType<typeof Money>; color: string }) {
   return <div class="w-full flex items-center justify-between gap-2">
     <div class="flex gap-[3px]">{Array.from({ length: 10 }, (_, index) => <div
-      class={`w-0.5 h-2.5 rounded-lg ${index < Math.ceil(weight / 10) ? '' : 'opacity-20'}`}
+      class={`w-0.5 h-2.5 rounded-lg ${weight.gt(index * 10) ? '' : 'opacity-20'}`}
       style={`background-color:${color}`} />)}</div><p class="text-sm">{weight.toFixed(2)}%</p>
   </div>
 }
 
-function BalanceSheet({ accounts }: { accounts: AccountBalance[] }) {
+function BalanceSheet({ accounts, currency }: { accounts: AccountBalance[]; currency: string }) {
   const classes = [{ kind: 'asset', name: 'Assets' }, { kind: 'liability', name: 'Liabilities' }] as const
   return <div class="space-y-4" id="balance-sheet">
     {classes.map(({ kind, name }) => {
       const grouped = accountables.filter((a) => a.classification === kind).map((type) => {
-        const list = accounts.filter((a) => a.active && a.type === type.type)
+        const list = accounts.filter((a) => ['active','draft'].includes(a.status) && a.type === type.type)
         return { ...type, list, value: list.reduce((sum, a) => sum.plus(a.converted ?? 0), new Money(0)) }
       }).filter((type) => type.list.length)
       const total = grouped.reduce((sum, item) => sum.plus(item.value), new Money(0))
-      const weight = (value: string | InstanceType<typeof Money>) => total.isZero() ? 0 : new Money(value).div(total).times(100).toNumber()
+      const weight = (value: string | InstanceType<typeof Money>) => total.isZero() ? new Money(0) : new Money(value).div(total).times(100)
       return <div class="bg-container shadow-border-xs rounded-xl space-y-4 p-4">
         <div class="flex items-center gap-2"><h2 class="text-lg font-medium inline-flex items-center gap-1.5"><span>{name}</span>
-          {!!grouped.length && <><span class="text-secondary">·</span><span class="text-secondary font-medium text-lg">{formatMoney(total)}</span></>}</h2></div>
+          {!!grouped.length && <><span class="text-secondary">·</span><span class="text-secondary font-medium text-lg">{formatMoney(total, currency, { precision: 0 })}</span></>}</h2></div>
         {grouped.length ? <>
           <div class="space-y-4">
-            <div class="flex gap-1">{grouped.map((type) => <div class="h-1.5 rounded-sm" style={`width:${weight(type.value)}%;background-color:${type.color}`} />)}</div>
+            <div class="flex gap-1">{grouped.map((type) => <div class="h-1.5 rounded-sm" style={`width:${weight(type.value).toFixed()}%;background-color:${type.color}`} />)}</div>
             <div class="flex flex-wrap gap-4">{grouped.map((type) => <div class="flex items-center gap-2 text-sm">
               <div class="h-2.5 w-2.5 rounded-full" style={`background-color:${type.color}`} />
               <p class="text-secondary">{type.group}</p><p class="text-primary font-mono">{weight(type.value).toFixed(0)}%</p>
@@ -93,7 +86,7 @@ function BalanceSheet({ accounts }: { accounts: AccountBalance[] }) {
                   <div class="w-40 shrink-0 flex items-center gap-4"><span class="group-open:rotate-90"><Icon name="chevron-right" /></span><p>{type.group}</p></div>
                   <div class="flex items-center justify-between text-right gap-6">
                     <div class="w-28 shrink-0 flex items-center justify-end gap-2"><GroupWeight weight={weight(type.value)} color={type.color} /></div>
-                    <div class="w-40 shrink-0"><p>{formatMoney(type.value)}</p></div>
+                    <div class="w-40 shrink-0"><p>{formatMoney(type.value, currency)}</p></div>
                   </div>
                 </summary>
                 <div>{type.list.map((account, i) => <><div class="pl-12 pr-4 py-3 flex items-center justify-between text-sm font-medium">
@@ -106,7 +99,7 @@ function BalanceSheet({ accounts }: { accounts: AccountBalance[] }) {
               </details>{index < grouped.length - 1 && <hr class="border-tertiary mx-4 group-ruler" />}</>)}
             </div>
           </div>
-        </> : <div class="py-10 flex flex-col items-center"><FilledIcon icon={kind === 'asset' ? 'layers' : 'credit-card'} />
+        </> : <div class="py-10 flex flex-col items-center"><FilledIcon icon={kind === 'asset' ? 'plus' : 'minus'} />
           <p class="text-primary text-sm font-medium mb-1 mt-4">No {name} yet</p>
           <p class="text-secondary text-sm text-center">Add your {name} accounts to see a full breakdown</p></div>}
       </div>
@@ -114,16 +107,13 @@ function BalanceSheet({ accounts }: { accounts: AccountBalance[] }) {
   </div>
 }
 
-type SankeyData = { nodes: { name: string; value: number; percentage: number; color: string }[];
-  links: { source: number; target: number; value: number; percentage: number; color: string }[] }
-
 export function CashflowSankey({ period, data }: { period: PeriodKey; data: SankeyData }) {
   return <TurboFrame id="cashflow_sankey_section"><section class="bg-container py-4 rounded-xl shadow-border-xs">
     <div id="cashflow-sankey-chart">
       <div class="flex justify-between items-center gap-4 px-4 mb-4"><h2 class="text-lg font-medium inline-flex items-center gap-1.5">Cashflow</h2>
         <SelectPeriod name="cashflow_period" period={period} /></div>
       {data.links.length ? <div class="w-full h-96"><div data-controller="sankey-chart" data-sankey-chart-data-value={JSON.stringify(data)}
-        data-sankey-chart-currency-symbol-value="₫" class="w-full h-full" /></div> :
+        data-sankey-chart-currency-symbol-value={data.currency_symbol} class="w-full h-full" /></div> :
         <div class="h-[300px] lg:h-[340px] bg-container py-4 flex flex-col items-center justify-center">
           <div class="space-y-3 text-center flex flex-col items-center"><FilledIcon icon="activity" />
             <p class="text-sm font-medium text-primary">No cash flow data for this time period</p>
@@ -134,8 +124,8 @@ export function CashflowSankey({ period, data }: { period: PeriodKey; data: Sank
   </section></TurboFrame>
 }
 
-export function DashboardView({ report, firstName, period, cashflowPeriod, cashflow }: {
-  report: Dashboard; firstName: string; period: PeriodKey; cashflowPeriod: PeriodKey; cashflow: SankeyData
+export function DashboardView({ report, firstName, period, cashflowPeriod, cashflow, hasAccounts }: {
+  report: Dashboard; firstName: string; period: PeriodKey; cashflowPeriod: PeriodKey; cashflow: SankeyData; hasAccounts: boolean
 }) {
   return <>
     <div class="space-y-1 mb-6 flex gap-4 justify-between items-center lg:items-start">
@@ -145,9 +135,9 @@ export function DashboardView({ report, firstName, period, cashflowPeriod, cashf
       <Buttonish icon="plus" href="/accounts/new" frame="modal" variant="icon_inverse" classes="rounded-full lg:hidden" label="New account" />
     </div>
     <div class="w-full space-y-6 pb-24">
-      {report.accounts.length ? <>
+      {hasAccounts ? <>
         <section class="bg-container py-4 rounded-xl shadow-border-xs"><NetWorthChart report={report} period={period} /></section>
-        <section><BalanceSheet accounts={report.accounts} /></section>
+        <section><BalanceSheet accounts={report.accounts} currency={report.currency} /></section>
         <CashflowSankey period={cashflowPeriod} data={cashflow} />
       </> : <section><div class="h-[300px] lg:h-[340px] bg-container shadow-border-xs rounded-xl py-4 flex flex-col items-center justify-center">
         <div class="space-y-3 text-center flex flex-col items-center"><FilledIcon icon="layers" />

@@ -3,14 +3,15 @@ import { raw } from 'hono/html'
 import { bodyLimit } from 'hono/body-limit'
 import { NONCE, secureHeaders } from 'hono/secure-headers'
 import { api } from '../app/controllers/api/v1/routes'
-import { auth, finishWebLogin, hasMfaChallenge, sameOrigin, signedIn, signOut, startWebLogin } from '../app/controllers/concerns/authentication'
+import { mcp } from '../app/controllers/mcp/routes'
+import { auth, emailAddress, finishWebLogin, hasMfaChallenge, sameOrigin, signedIn, signOut, startWebLogin } from '../app/controllers/concerns/authentication'
 import { familyExportRoutes } from '../app/controllers/family_exports_controller'
 import { holdingRoutes } from '../app/controllers/holdings_controller'
 import { onboardingRoutes } from '../app/controllers/onboardings_controller'
 import { importWorkflow } from '../app/controllers/import/workflow'
 import { importRoutes } from '../app/controllers/imports_controller'
 import { ruleRoutes } from '../app/controllers/rules_controller'
-import { first, InputError, sql } from '../app/models/application_record'
+import { first, InputError, optional, sql } from '../app/models/application_record'
 import { accountRoutes } from '../app/controllers/accounts_controller'
 import { transactionRoutes } from '../app/controllers/transactions_controller'
 import { transferRoutes } from '../app/controllers/transfers_controller'
@@ -37,7 +38,7 @@ app.use('*', secureHeaders({
   contentSecurityPolicy: {
     defaultSrc: ["'self'"], objectSrc: ["'none'"], baseUri: ["'none'"],
     frameAncestors: ["'none'"], formAction: ["'self'"],
-    imgSrc: ["'self'", 'data:'], workerSrc: ["'self'", 'blob:'],
+    imgSrc: ["'self'", 'https:', 'data:'], workerSrc: ["'self'", 'blob:'],
     scriptSrc: ["'self'"], styleSrc: ["'self'", NONCE], styleSrcAttr: ["'unsafe-inline'"],
   },
   referrerPolicy: 'same-origin',
@@ -100,11 +101,13 @@ app.on(['DELETE', 'POST'], '/sessions/:id', sameOrigin, async (c) => {
 
 app.route('/', auth)
 app.route('/', api)
-for (const path of ['/', '/onboarding', '/onboarding/*', '/accounts/*', '/transactions/*', '/transfers/*', '/budgets/*', '/categories/*',
+app.route('/', mcp)
+for (const path of ['/', '/onboarding', '/onboarding/*', '/accounts/*', '/transactions/*', '/transfers/*', '/budgets/*', '/categories/*', '/category/*',
   '/tags/*', '/family_merchants/*', '/investments/*', '/holdings', '/holdings/*', '/trades/*', '/valuations/*', '/securities/*',
   '/security_prices/*', '/exchange_rates/*', '/rules/*', '/imports/*', '/settings/*', '/family_exports/*', '/oauth/authorize', '/users/:id', '/users/*', '/current_session', '/changelog', '/feedback',
   '/depositories/*', '/properties/*', '/vehicles/*', '/credit_cards/*', '/loans/*', '/cryptos/*', '/other_assets/*', '/other_liabilities/*',
-  '/accountable_sparklines/*']) {
+  '/accountable_sparklines/*', '/currencies/*', '/mfa/new', '/mfa', '/mfa/disable', '/password/edit', '/password', '/oauth/applications', '/oauth/applications/*',
+  '/oauth/authorized_applications', '/oauth/authorized_applications/*']) {
 app.use(path, signedIn, sameOrigin)
 }
 app.put('/current_session', async (c) => {
@@ -120,10 +123,33 @@ app.patch('/users/:id', async (c) => {
   const user = c.get('user')
   if (c.req.param('id') !== user.id) return c.notFound()
   const body = await form(c)
+  const rawEmail=body['user[email]']??body.email
+  const rawFirstName=body['user[first_name]']??body.first_name
+  const rawLastName=body['user[last_name]']??body.last_name
+  const email=typeof rawEmail==='string'?emailAddress(rawEmail):user.email
+  if(typeof rawEmail==='string') {
+    if(email!==user.email&&await first(c.env.DB,'SELECT id FROM users WHERE email=? COLLATE NOCASE AND id<>?',email,user.id))
+      throw new InputError('An account already uses this email.',409)
+  }
+  let firstName=user.first_name??null,lastName=user.last_name??null
+  if(typeof rawFirstName==='string') firstName=optional(rawFirstName,'First name',120)
+  if(typeof rawLastName==='string') lastName=optional(rawLastName,'Last name',120)
+  const profileUpdated=typeof rawEmail==='string'||typeof rawFirstName==='string'||typeof rawLastName==='string'
+  if(profileUpdated) {
+    const name=[firstName,lastName].filter((part):part is string=>Boolean(part)).join(' ')||email
+    await sql(c.env.DB,'UPDATE users SET name=?,first_name=?,last_name=?,email=? WHERE id=?',name,firstName,lastName,email,user.id).run()
+  }
   const raw = body['user[show_sidebar]']
   const theme = body['user[theme]']
   if (raw === 'true' || raw === 'false') await sql(c.env.DB, 'UPDATE users SET show_sidebar=? WHERE id=?', Number(raw === 'true'), user.id).run()
   if (theme === 'system' || theme === 'light' || theme === 'dark') await sql(c.env.DB, 'UPDATE users SET theme=? WHERE id=?', theme, user.id).run()
+  if(profileUpdated&&c.req.header('accept')?.includes('application/json')) return c.body(null,200)
+  if(profileUpdated) {
+    const destination=body['user[redirect_to]']??body.redirect_to
+    const target=destination==='home'?'/':destination==='preferences'?'/settings/preferences':
+      destination==='goals'?'/onboarding/goals':destination==='trial'?'/onboarding/trial':'/settings/profile'
+    return redirect(c,target,'Profile saved.')
+  }
   return c.body(null, 200)
 })
 app.on(['PATCH','POST'],'/users/:id/rule_prompt_settings',async(c)=>{
@@ -188,6 +214,10 @@ export default {
   fetch(request, env, ctx) {
     const url = new URL(request.url)
     if (url.pathname.startsWith('/api/v1/') && url.pathname.endsWith('.json')) {
+      url.pathname = url.pathname.slice(0, -5)
+      return app.fetch(new Request(url, request), env, ctx)
+    }
+    if (url.pathname.startsWith('/currencies/') && url.pathname.endsWith('.json')) {
       url.pathname = url.pathname.slice(0, -5)
       return app.fetch(new Request(url, request), env, ctx)
     }

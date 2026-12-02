@@ -3,6 +3,9 @@ import * as Turbo from '@hotwired/turbo'
 import AppLayout from './controllers/app_layout_controller'
 import Theme from './controllers/theme_controller'
 import AutoSubmitForm from './controllers/auto_submit_form_controller'
+import Category from './controllers/category_controller.js'
+import ColorAvatar from './controllers/color_avatar_controller.js'
+import MoneyField from './controllers/money_field_controller.js'
 import BulkSelect from './controllers/bulk_select_controller'
 import Hotkey from './controllers/hotkey_controller'
 import Chart from './controllers/time_series_chart_controller'
@@ -11,6 +14,7 @@ import Donut from './controllers/donut_chart_controller'
 import Tabs from '../components/DS/tabs_controller'
 import Dialog from '../components/DS/dialog_controller'
 import Menu from '../components/DS/menu_controller'
+import Tooltip from '../components/DS/tooltip_controller.js'
 import ConfirmDialog from './controllers/confirm_dialog_controller'
 import Papa from 'papaparse'
 import QRCode from 'qrcode'
@@ -31,6 +35,9 @@ class WorkerAppLayout extends AppLayout {
 app.register('app-layout', WorkerAppLayout)
 app.register('theme', Theme)
 app.register('auto-submit-form', AutoSubmitForm)
+app.register('category', Category)
+app.register('color-avatar', ColorAvatar)
+app.register('money-field', MoneyField)
 app.register('bulk-select', BulkSelect)
 app.register('hotkey', Hotkey)
 app.register('time-series-chart', Chart)
@@ -39,6 +46,7 @@ app.register('donut-chart', Donut)
 app.register('DS--tabs', Tabs)
 app.register('DS--dialog', Dialog)
 app.register('DS--menu', Menu)
+app.register('DS--tooltip', Tooltip)
 app.register('confirm-dialog', ConfirmDialog)
 
 class BudgetForm extends Controller<HTMLFormElement> {
@@ -52,6 +60,86 @@ class BudgetForm extends Controller<HTMLFormElement> {
   }
 }
 app.register('budget-form',BudgetForm)
+
+class RuleCondition extends Controller<HTMLElement> {
+  static targets=['field','operator','textValue','merchantValue','textInput','merchantSelect']
+  static values={operatorOptions:Object}
+  declare fieldTarget:HTMLSelectElement
+  declare operatorTarget:HTMLSelectElement
+  declare textValueTarget:HTMLElement
+  declare merchantValueTarget:HTMLElement
+  declare textInputTarget:HTMLInputElement
+  declare merchantSelectTarget:HTMLSelectElement
+  declare operatorOptionsValue:Record<string,{value:string;label:string}[]>
+
+  connect() { this.sync() }
+
+  sync() {
+    const kind=this.fieldTarget.value
+    const options=this.operatorOptionsValue[kind]??[]
+    const selected=this.operatorTarget.value
+    this.operatorTarget.replaceChildren(...options.map(({value,label})=>{
+      const option=document.createElement('option')
+      option.value=value
+      option.textContent=label
+      return option
+    }))
+    this.operatorTarget.value=options.some(({value})=>value===selected)?selected:options[0]?.value??''
+    const isMerchant=kind==='merchant'
+    this.textValueTarget.hidden=isMerchant
+    this.merchantValueTarget.hidden=!isMerchant
+    this.textInputTarget.disabled=isMerchant
+    this.merchantSelectTarget.disabled=!isMerchant
+    this.textInputTarget.type=kind==='amount'?'number':'text'
+    if(kind==='amount') this.textInputTarget.step='any'
+    else this.textInputTarget.removeAttribute('step')
+  }
+}
+app.register('rule-condition',RuleCondition)
+
+class TradeForm extends Controller<HTMLFormElement> {
+  connect() {
+    this.syncSecurity()
+  }
+
+  syncSecurity(event?: Event) {
+    const security=this.element.querySelector<HTMLSelectElement>('[name="security_id"]')
+    const ticker=this.element.querySelector<HTMLInputElement>('[name="model[manual_ticker]"]')
+    if(!security||!ticker) return
+    if(event?.target===ticker&&ticker.value.trim()) security.value=''
+    ticker.required=!security.value
+  }
+
+  syncCurrency(event: Event) {
+    const account=event.target as HTMLSelectElement
+    const currency=account.selectedOptions[0]?.textContent?.split(' · ').at(-1)?.trim()
+    const currencySelect=this.element.querySelector<HTMLSelectElement>('[name="model[currency]"]')
+    if(currency&&currencySelect?.querySelector(`option[value="${CSS.escape(currency)}"]`)) {
+      currencySelect.value=currency
+      currencySelect.dispatchEvent(new Event('change',{bubbles:true}))
+    }
+  }
+
+  changeType(event: Event & { params: { url: string; key: string } }) {
+    const select=event.target as HTMLSelectElement
+    const url=new URL(event.params.url,window.location.origin)
+    url.searchParams.set(event.params.key,select.value)
+    const accountId=this.element.querySelector<HTMLSelectElement>('[name="account_id"]')?.value
+    if(accountId) url.searchParams.set('account_id',accountId)
+    const visit=Turbo.visit as unknown as (location:URL,options:{frame:string})=>void
+    visit(url,{frame:'modal'})
+  }
+}
+app.register('trade-form',TradeForm)
+
+class OAuthFormPost extends Controller<HTMLFormElement> {
+  connect() {
+    if(this.element.dataset.submitted==='1') return
+    this.element.dataset.submitted='1'
+    this.element.requestSubmit()
+  }
+}
+app.register('oauth-form-post',OAuthFormPost)
 
 Turbo.config.forms.confirm = (data) => {
   const element = document.getElementById('confirm-dialog')
@@ -85,22 +173,22 @@ class CsvUpload extends Controller<HTMLFormElement> {
       const uploaded = values.get('csv_file')
       const file = uploaded instanceof File && uploaded.size ? uploaded : null
       const raw = file ? await file.text() : String(values.get('raw_text') ?? '')
-      if (!raw.trim() || new Blob([raw]).size > 12_000_000) throw new Error('Choose a CSV file or paste a file smaller than 12 MB.')
-      const result = Papa.parse<string[]>(raw, { skipEmptyLines: 'greedy', delimiter: String(values.get('col_sep') ?? ',') })
+      if (!raw.trim()) throw new Error('Choose a CSV file or paste CSV data.')
+      const result = Papa.parse<string[]>(raw.trim(), { delimiter: String(values.get('col_sep') ?? ',') })
       const [first, ...data] = result.data
       if (result.errors.length || !first?.length || !data.length) throw new Error('CSV must include headers and at least one valid row.')
-      if (data.length > 10000) throw new Error('Each CSV import can contain up to 10,000 rows.')
-      const headers = first.map((name) => name.trim())
+      const headers = first
       const existing = this.element.dataset.importId
       const filename = file?.name ?? 'import.csv'
       if (existing) await requestJson(`/imports/${existing}/upload`, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ filename, headers }) })
       const { id } = existing ? { id: existing } : await postJson<{ id: string }>('/imports/drafts', { kind: values.get('kind'), filename, headers })
-      for (let offset = 0; offset < data.length;) {
+      const normalizedRows=data.map((row)=>row.map((cell)=>cell.trim()))
+      for (let offset = 0; offset < normalizedRows.length;) {
         const batch: string[][] = []
         let bytes = 0
-        while (batch.length < 25 && offset + batch.length < data.length) {
-          const row = data[offset + batch.length]
+        while (batch.length < 25 && offset + batch.length < normalizedRows.length) {
+          const row = normalizedRows[offset + batch.length]
           const size = new Blob([JSON.stringify(row)]).size
           if (batch.length && bytes + size > 80_000) break
           batch.push(row)
@@ -108,7 +196,7 @@ class CsvUpload extends Controller<HTMLFormElement> {
         }
         await postJson(`/imports/${id}/rows`, { start: offset + 1, rows: batch })
         offset += batch.length
-        this.statusTarget.textContent = `Saved ${offset.toLocaleString('en-US')} / ${data.length.toLocaleString('en-US')} rows.`
+        this.statusTarget.textContent = `Saved ${offset.toLocaleString('en-US')} / ${normalizedRows.length.toLocaleString('en-US')} rows.`
       }
       window.location.assign(`/imports/${id}${existing ? '/configuration' : ''}`)
     } catch (error) {

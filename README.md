@@ -33,6 +33,24 @@ Hai hành động quy tắc dùng OpenAI là tự phân loại giao dịch và n
 
 Cấu hình Wrangler hiện tại dùng ID D1 mẫu cho local. Tài nguyên và địa chỉ Cloudflare sẽ được cấu hình khi triển khai.
 
+## MCP
+
+Worker cung cấp MCP server chỉ đọc tại `/mcp` qua Streamable HTTP. Tạo API key quyền **Read only** tại **Settings → Security and API**, rồi cấu hình MCP client dùng URL `https://<địa-chỉ-iFinance>/mcp` và một trong hai header:
+
+```text
+Authorization: Bearer <API key>
+```
+
+hoặc:
+
+```text
+X-API-Key: <API key>
+```
+
+MCP server cung cấp `get_transactions`, `get_accounts`, `get_balance_sheet` và `get_income_statement`. Các tool chỉ đọc dữ liệu household. Với bản local mirror, endpoint là `http://127.0.0.1:8788/mcp`.
+
+API key được mã hóa trong D1 để có thể xem lại trên trang **Settings → API key**. Local mirror dùng `API_KEY_ENCRYPTION_KEY` trong `.dev.vars`; khi triển khai, bind cùng một khóa ổn định từ Cloudflare Secrets Store. Nếu binding này chưa có, key vẫn hoạt động nhưng chỉ hiện một lần sau khi tạo.
+
 ## Nguồn và giấy phép
 
 iFinance được phát triển từ Maybe Finance, độc lập với Maybe Finance Inc. Mã nguồn được phát hành theo [AGPLv3](LICENSE). Mã Rails và fixture được giữ làm tài liệu đối chiếu trong quá trình chuyển đổi. Các lệnh npm ở trên là đường chạy bản Workers.

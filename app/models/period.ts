@@ -37,10 +37,20 @@ export function periodStart(day: string, key: PeriodKey) {
   return shiftDate(day, -days[key])
 }
 
-export function periodDays(day: string, key: PeriodKey) {
+export function periodDays(day: string, key: PeriodKey, interval = key === 'last_5_years' ? 7 : 1) {
   const start = periodStart(day, key)
-  const interval = key === 'last_5_years' ? 7 : 1
   const days: string[] = []
   for (let cursor = start; cursor < day; cursor = shiftDate(cursor, interval)) days.push(cursor)
   return [...days, day]
+}
+
+export function latestOnOrBefore<T extends { date: string }>(history: readonly T[] | undefined, day: string) {
+  if (!history) return undefined
+  let low = 0, high = history.length - 1
+  while (low <= high) {
+    const middle = (low + high) >> 1
+    if (history[middle].date <= day) low = middle + 1
+    else high = middle - 1
+  }
+  return history[high]
 }

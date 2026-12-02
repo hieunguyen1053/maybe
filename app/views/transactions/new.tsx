@@ -1,6 +1,6 @@
 import { Buttonish, Dialog, Icon, type IconName } from '../../components/DS/buttonish'
-import { today } from '../../models/application_record'
 import type { Account, Category, Tag } from '../../models/ledger'
+import { MoneyField } from '../layouts/application'
 
 export function TransactionTypeTabs({ active, account }: { active: 'income' | 'expense' | 'transfer'; account?: string }) {
   const suffix = account ? '&account_id=' + encodeURIComponent(account) : ''
@@ -17,9 +17,9 @@ export function TransactionTypeTabs({ active, account }: { active: 'income' | 'e
   </fieldset>
 }
 
-export function NewTransaction({ accounts, categories, tags, account, nature, error, input = {} }: {
+export function NewTransaction({ accounts, categories, tags, account, nature, error, input = {}, todayDate, minimumDate, defaultCurrency }: {
   accounts: Account[]; categories: Category[]; tags: Tag[]; account?: string; nature: 'outflow' | 'inflow'
-  error?: string; input?: Record<string, unknown>
+  error?: string; input?: Record<string, unknown>; todayDate: string; minimumDate: string; defaultCurrency: string
 }) {
   const isIncome = nature === 'inflow'
   return <Dialog title="New transaction">
@@ -35,15 +35,15 @@ export function NewTransaction({ accounts, categories, tags, account, nature, er
         {account ? <input type="hidden" name="entry[account_id]" value={account} /> :
           <div class="form-field"><label class="form-field__label" for="entry_account_id">Account</label>
             <select class="form-field__input text-ellipsis" id="entry_account_id" name="entry[account_id]" required><option value="">Select an Account</option>
-              {accounts.filter((a) => a.active).map((a) => <option value={a.id} selected={input.account_id === a.id}>{a.name}</option>)}</select></div>}
-        <div class="form-field"><label class="form-field__label" for="entry_amount">Amount</label>
-          <input class="form-field__input" id="entry_amount" name="entry[amount]" inputmode="decimal" value={String(input.amount ?? '')} required /></div>
+              {accounts.filter((a) => a.status==='active').map((a) => <option value={a.id} selected={input.account_id === a.id}>{a.name}</option>)}</select></div>}
+        <MoneyField name="entry[amount]" currencyName="entry[currency]" label="Amount" value={String(input.amount ?? '')}
+          currency={String(input.currency ?? defaultCurrency)} required />
         <div class="form-field"><label class="form-field__label" for="entry_entryable_attributes_category_id">Category</label>
           <select class="form-field__input" id="entry_entryable_attributes_category_id" name="entry[entryable_attributes][category_id]">
             <option value="">Select a Category</option>{categories.filter((c) => c.classification === (isIncome ? 'income' : 'expense'))
               .map((item) => <option value={item.id} selected={input.category_id === item.id}>{item.name}</option>)}</select></div>
         <div class="form-field"><label class="form-field__label" for="entry_date">Date</label>
-          <input class="form-field__input" id="entry_date" type="date" name="entry[date]" value={String(input.date ?? today())} max={today()} required /></div>
+          <input class="form-field__input" id="entry_date" type="date" name="entry[date]" value={String(input.date ?? todayDate)} min={minimumDate} max={todayDate} required /></div>
       </section>
       <details class="group"><summary class="px-3 py-2 rounded-xl cursor-pointer flex items-center justify-between bg-surface">
         <span class="text-sm text-primary font-medium">Details</span><Icon name="chevron-down" /></summary>

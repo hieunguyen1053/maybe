@@ -1,7 +1,6 @@
 import type { Child, FC } from 'hono/jsx'
-import { accountTypes, type Account, type Category, type Merchant, type Tag } from '../../models/ledger'
-import { today } from '../../models/application_record'
-import { currencyOptions, formatMoney, Money } from '../../../lib/money'
+import type { Account } from '../../models/ledger'
+import { currencyData, currencyOptions, currencyStep, formatMoney, Money } from '../../../lib/money'
 import type { Actor } from '../../../config/worker_types'
 
 import { Buttonish, Icon, TurboFrame, type IconName } from '../../components/DS/buttonish'
@@ -94,9 +93,9 @@ export function Document({ title, theme = 'system', flash, frame, nonce, user, c
   </html>
 }
 
-export function Page({ title, user, path = '/', flash, accounts = [], sidebarTab, frame, nonce, cta, children }: {
+export function Page({ title, user, path = '/', flash, accounts = [], householdCurrency = 'VND', sidebarTab, frame, nonce, cta, children }: {
   title: string; user?: Actor; path?: string; flash?: string; accounts?: AccountBalance[]; sidebarTab?: string
-  frame?: 'modal' | 'drawer'; nonce?: string; cta?:RulePrompt; children?: Child
+  householdCurrency?: string; frame?: 'modal' | 'drawer'; nonce?: string; cta?:RulePrompt; children?: Child
 }) {
   return <Document title={title} theme={user?.theme} flash={flash} frame={frame} nonce={nonce} user={user} cta={cta}>
     {user ? <div class="flex flex-col lg:flex-row h-full bg-surface" data-controller="app-layout"
@@ -104,7 +103,7 @@ export function Page({ title, user, path = '/', flash, accounts = [], sidebarTab
       <div class="hidden fixed inset-0 bg-surface z-20 h-full w-full pt-[calc(env(safe-area-inset-top)+0.75rem)] pr-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pl-3 overflow-y-auto transition-all duration-300"
         data-app-layout-target="mobileSidebar">
         <div class="mb-2"><Buttonish variant="icon" icon="x" action="app-layout#closeMobileSidebar" label="Close sidebar" /></div>
-        <AccountSidebarTabs accounts={accounts} path={path} mobile tab={sidebarTab} />
+        <AccountSidebarTabs accounts={accounts} currency={householdCurrency} path={path} mobile tab={sidebarTab} />
       </div>
       <nav class="lg:hidden flex justify-between items-center p-3">
         <Buttonish variant="icon" icon="panel-left" action="app-layout#openMobileSidebar" label="Open sidebar" />
@@ -117,7 +116,7 @@ export function Page({ title, user, path = '/', flash, accounts = [], sidebarTab
       </nav></div>
       <div class={`hidden lg:block py-4 overflow-y-auto shrink-0 max-w-[320px] transition-all duration-300 ${user.show_sidebar ? 'w-full' : 'w-0'}`}
         data-app-layout-target="leftSidebar">
-        <div class="h-full flex flex-col"><div class="overflow-y-auto grow"><AccountSidebarTabs accounts={accounts} path={path} tab={sidebarTab} /></div></div>
+        <div class="h-full flex flex-col"><div class="overflow-y-auto grow"><AccountSidebarTabs accounts={accounts} currency={householdCurrency} path={path} tab={sidebarTab} /></div></div>
       </div>
       <main class="grow overflow-y-auto px-3 lg:px-10 py-4 w-full mx-auto max-w-5xl" data-app-layout-target="content">
         <div class="hidden lg:flex gap-2 items-center justify-between mb-6"><div class="flex items-center gap-2">
@@ -148,25 +147,49 @@ export function Notice({ message, error = false }: { message?: string; error?: b
   return message ? <p role={error ? 'alert' : 'status'} class={'rounded-xl border px-4 py-3 text-sm ' + (error ? 'border-red-200 bg-red-50 text-red-800' : 'border-blue-200 bg-blue-50 text-blue-800')}>{message}</p> : null
 }
 
-type FieldProps = { id?: string; label: string; name: string; type?: string; value?: string; required?: boolean; autocomplete?: string; placeholder?: string; min?: number; max?: number; minLength?: number; maxLength?: number; inputMode?: 'decimal' | 'numeric'; accept?: string; pattern?: string }
+type FieldProps = { id?: string; label: string; name: string; type?: string; value?: string; required?: boolean; disabled?: boolean; autocomplete?: string; placeholder?: string; min?: number | string; max?: number | string; step?: string | number; minLength?: number; maxLength?: number; inputMode?: 'decimal' | 'numeric'; accept?: string; pattern?: string; 'data-auto-submit-form-target'?: string; 'data-action'?: string; 'data-rule-condition-target'?: string; 'data-color-avatar-target'?: string }
 export function Field({ id, label, name, type = 'text', ...props }: FieldProps) {
   return <label class="grid gap-1.5"><span class="text-sm font-medium">{label}</span><input id={id ?? name.replace(/[^a-zA-Z0-9_-]/g,'_')} name={name} type={type} {...props} /></label>
 }
 
-type Option = { value: string; label: string }
-export function Select({ label, name, options, selected, placeholder, required }: {
-  label: string; name: string; options: Option[]; selected?: string | null; placeholder?: string; required?: boolean
+export function MoneyField({ name, currencyName='currency', label, value, currency='VND', required, disabled,
+  disableCurrency, min=-99999999999999, max=99999999999999, autoSubmit, containerClass='', inputClass='', ariaLabel }: {
+  name:string; currencyName?:string; label?:string; value?:string|number; currency?:string; required?:boolean; disabled?:boolean
+  disableCurrency?:boolean; min?:number|string; max?:number|string|null; autoSubmit?:boolean
+  containerClass?:string; inputClass?:string; ariaLabel?:string
 }) {
-  return <label class="grid gap-1.5"><span class="text-sm font-medium">{label}</span>
-    <select name={name} aria-label={label} required={required}>{placeholder !== undefined && <option value="" selected={!selected}>{placeholder}</option>}
-      {options.map((item) => <option value={item.value} selected={item.value === selected}>{item.label}</option>)}
-    </select>
-  </label>
+  const code=currencyData(currency)
+  const inputValue=value===undefined||value===null||value===''?'':new Money(String(value)).toFixed(code.default_precision)
+  const autoTarget=autoSubmit?'auto':undefined
+  const id=name.replace(/[^a-zA-Z0-9_-]/g,'_')
+  return <div class={'form-field '+containerClass} data-controller="money-field">
+    {label&&<label class="form-field__label" for={id}>{label}{required&&<span class="text-red-500 ml-0.5">*</span>}</label>}
+    <div class="form-field__body"><div class="flex items-center gap-1">
+      <div class="flex grow items-center gap-1"><span class="text-subdued text-sm" data-money-field-target="symbol">{code.symbol}</span>
+        <input class={'form-field__input '+inputClass} id={id} name={name} type="number" value={inputValue} min={min} max={max??undefined} step={currencyStep(currency)}
+          aria-label={ariaLabel??label}
+          required={required} disabled={disabled} data-money-field-target="amount" data-auto-submit-form-target={autoTarget} />
+      </div>
+      {disableCurrency?<span class="w-fit px-2 py-1.5 text-sm text-subdued">{code.iso_code}</span>:
+        <select class="w-fit pr-5 form-field__input" name={currencyName} value={currency}
+          data-money-field-target="currency" data-action="change->money-field#handleCurrencyChange" data-auto-submit-form-target={autoTarget}>
+          {currencyOptions().map((option)=><option value={option.value} selected={option.value===currency}>{option.value}</option>)}
+        </select>}
+    </div></div>
+  </div>
 }
 
-export function NoteField({ value }: { value?: string | null }) {
-  return <label class="grid gap-1.5 sm:col-span-2"><span class="text-sm font-medium">Notes</span>
-    <textarea name="notes" maxLength={4096}>{value ?? ''}</textarea>
+type Option = { value: string; label: string }
+export function Select({ label, name, options, selected, placeholder, required, disabled, 'data-action': action, 'data-rule-condition-target': conditionTarget, 'data-auto-submit-form-target': autoSubmitTarget }: {
+  label: string; name: string; options: Option[]; selected?: string | null; placeholder?: string; required?: boolean; disabled?:boolean
+  'data-action'?: string; 'data-rule-condition-target'?:string; 'data-auto-submit-form-target'?:string
+}) {
+  return <label class="grid gap-1.5"><span class="text-sm font-medium">{label}</span>
+    <select name={name} aria-label={label} required={required} disabled={disabled} data-action={action} data-rule-condition-target={conditionTarget}
+      data-auto-submit-form-target={autoSubmitTarget}>
+      {placeholder !== undefined && <option value="" selected={!selected}>{placeholder}</option>}
+      {options.map((item) => <option value={item.value} selected={item.value === selected}>{item.label}</option>)}
+    </select>
   </label>
 }
 
@@ -174,8 +197,18 @@ export function Empty({ children }: { children?: Child }) {
   return <p class="py-5 text-sm text-secondary">{children}</p>
 }
 
-export function PostButton({ action, children, danger, fields = {} }: { action: string; children?: Child; danger?: boolean; fields?: Record<string, string> }) {
-  return <form method="post" action={action}>
+export function resourceDeletionConfirm(resource: string, highSeverity = false) {
+  const title = resource.replace(/\b[a-z]/g, (letter) => letter.toUpperCase())
+  return JSON.stringify({
+    title: `Delete ${title}?`,
+    body: `Are you sure you want to delete ${resource.toLowerCase()}? This is not reversible.`,
+    confirmText: `Delete ${title}`,
+    variant: highSeverity ? 'destructive' : 'outline-destructive',
+  })
+}
+
+export function PostButton({ action, children, danger, fields = {}, confirm }: { action: string; children?: Child; danger?: boolean; fields?: Record<string, string>; confirm?:string }) {
+  return <form method="post" action={action} data-turbo-confirm={confirm}>
     {Object.entries(fields).map(([name, value]) => <input type="hidden" name={name} value={value} />)}
     <button class={danger ? 'danger' : 'button-secondary'} type="submit">{children}</button>
   </form>
@@ -184,46 +217,17 @@ export function PostButton({ action, children, danger, fields = {} }: { action: 
 export function accountOptions(accounts: Account[]) { return accounts.map((a) => ({ value: a.id, label: `${a.name} · ${a.currency}` })) }
 export function itemOptions(items: { id: string; name: string }[]) { return items.map(({ id, name }) => ({ value: id, label: name })) }
 
-export function AccountFields({ account }: { account?: Account }) {
-  return <>
-    <Field label="Name" name="name" value={account?.name} required />
-    <Select label="Account type" name="type" selected={account?.type ?? 'depository'}
-      options={Object.entries(accountTypes).map(([value, label]) => ({ value, label }))} />
-    <Select label="Currency" name="currency" selected={account?.currency ?? 'VND'} options={currencyOptions()} required />
-    <Field label="Opening balance" name="opening_balance" inputMode="decimal" value={account?.opening_balance ?? '0'} required />
-    <Field label="Opening balance date" name="opening_date" type="date" value={account?.opening_date === '1900-01-01' ? '' : account?.opening_date} />
-    {account && <Select label="Status" name="active" selected={String(account.active)} options={[{ value: '1', label: 'Active' }, { value: '0', label: 'Hidden from reports' }]} />}
-    <NoteField value={account?.notes} />
-  </>
-}
-
 export function displayDate(day: string) {
   return day.slice(0, 10).split('-').reverse().join('/')
+}
+
+const longDateFormat = new Intl.DateTimeFormat('en-US', { month: 'long', day: '2-digit', year: 'numeric', timeZone: 'UTC' })
+
+export function displayLongDate(day: string) {
+  return longDateFormat.format(new Date(day.slice(0, 10) + 'T00:00:00Z'))
 }
 
 export function flowMoney(amount: string, code: string) {
   const value = new Money(amount)
   return (value.lt(0) ? '+' : value.gt(0) ? '−' : '') + formatMoney(value.abs(), code)
-}
-
-export function TransactionFields({ data, accounts, categories, tags, merchants, selectedTags, account }: {
-  data?: { name: string; date: string; amount: string; currency?: string; account_id: string; notes: string | null; category_id: string | null; merchant_id: string | null; excluded: number }
-  accounts: Account[]; categories: Category[]; tags: Tag[]; merchants: Merchant[]; selectedTags?: string[]; account?: string
-}) {
-  return <>
-    <Field label="Name" name="name" value={data?.name} required />
-    <Select label="Account" name="account_id" options={accountOptions(accounts)} selected={data?.account_id ?? account} required />
-    <Field label="Date" name="date" type="date" value={data?.date ?? today()} required />
-    <Select label="Type" name="nature" selected={data?.amount.startsWith('-') ? 'income' : 'expense'}
-      options={[{ value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }]} />
-    <Field label="Amount" name="amount" inputMode="decimal" value={data && new Money(data.amount).abs().toFixed()} required />
-    <Select label="Currency" name="currency" selected={data?.currency ?? accounts.find((item) => item.id === (data?.account_id ?? account))?.currency ?? 'VND'} options={currencyOptions()} required />
-    <Select label="Category" name="category_id" placeholder="(uncategorized)" options={itemOptions(categories)} selected={data?.category_id} />
-    <Select label="Merchant" name="merchant_id" placeholder="(none)" options={itemOptions(merchants)} selected={data?.merchant_id} />
-    <label class="flex self-end items-center gap-2 py-2 text-sm"><input type="checkbox" name="excluded" value="1" checked={Boolean(data?.excluded)} /> Exclude from income and expenses</label>
-    {!!tags.length && <fieldset class="sm:col-span-2"><legend class="mb-2 text-sm font-medium">Tags</legend>
-      <div class="flex flex-wrap gap-3">{tags.map((tag) =>
-        <label class="flex items-center gap-1.5 text-sm"><input type="checkbox" name="tag_ids" value={tag.id} checked={selectedTags?.includes(tag.id)} />{tag.name}</label>)}</div></fieldset>}
-    <NoteField value={data?.notes} />
-  </>
 }

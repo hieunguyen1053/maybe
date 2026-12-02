@@ -15,13 +15,33 @@ export async function render(c: AppContext, title: string, content: Child, statu
   const categoryName=c.req.query('cta_category_name')
   const cta=categoryId&&categoryName?{categoryId,categoryName}:undefined
   if (options.frame && c.req.header('turbo-frame') === options.frame) return c.html(<>{content}</>, status)
-  const accounts = user && status < 500 && options.sidebar !== false ? (await c.env.COMPUTE.getByName('report').report()).accounts : []
+  const sidebar = user && status < 500 && options.sidebar !== false ? await c.env.COMPUTE.getByName('report').report() : undefined
   return c.html(<>{raw('<!doctype html>')}<Page title={title} user={user} path={c.req.path} frame={options.frame}
-    flash={flash?.slice(0, 180)} nonce={c.get('secureHeadersNonce')} accounts={accounts} sidebarTab={c.get('sidebarTab')} cta={cta}>{content}</Page></>, status)
+    flash={flash?.slice(0, 180)} nonce={c.get('secureHeadersNonce')} accounts={sidebar?.accounts} householdCurrency={sidebar?.currency}
+    sidebarTab={c.get('sidebarTab')} cta={cta}>{content}</Page></>, status)
 }
 
 export function redirect(c: AppContext, path: string, message?: string) {
-  return c.redirect(path + (message ? (path.includes('?') ? '&' : '?') + 'notice=' + encodeURIComponent(message) : ''), 303)
+  return c.redirect(noticePath(path, message), 303)
+}
+
+export function noticePath(path: string, message?: string) {
+  if (!message) return path
+  const [pathname, search] = path.split('?', 2)
+  const params = new URLSearchParams(search)
+  params.set('notice', message)
+  return `${pathname}?${params}`
+}
+
+export function backPath(c: AppContext, fallback: string) {
+  const referer = c.req.header('referer')
+  if (referer) {
+    try {
+      const previous = new URL(referer)
+      if (previous.origin === new URL(c.req.url).origin && !previous.pathname.startsWith('//')) return previous.pathname + previous.search
+    } catch {}
+  }
+  return fallback
 }
 
 export async function form(c: AppContext) {

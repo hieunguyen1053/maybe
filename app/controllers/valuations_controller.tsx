@@ -1,70 +1,96 @@
 import { Hono } from 'hono'
-import { date, InputError, sql, today } from '../models/application_record'
-import { form, redirect, render } from './application_controller'
+import type { Child } from 'hono/jsx'
+import { entryDate, familyToday, familyTimeZone, InputError, minimumEntryDate, optional, sql, today } from '../models/application_record'
+import { form, redirect, render, type AppContext } from './application_controller'
 import { deleteEntry, getAccount, getEntry, saveValuation, type Entry } from '../models/ledger'
 import type { Environment } from '../../config/worker_types'
 import { Buttonish, Dialog } from '../components/DS/buttonish'
-import { Field, Heading, Panel, PostButton } from '../views/layouts/application'
-import { formatMoney, Money, decimal } from '../../lib/money'
+import { BalanceForm, type ValuationDraft } from '../views/valuations/_balance_form'
+import { ConfirmationContents } from '../views/valuations/_confirmation_contents'
+import { ValuationDrawer } from '../views/valuations/show'
+import { Money, decimal } from '../../lib/money'
 
 export const valuationRoutes = new Hono<Environment>()
 
-function inputValue(data:Record<string,string|string[]>,key:string) {
+type ValuationFields = Record<string, string | string[]>
+
+function inputValue(data: ValuationFields, key: string) {
   return data[`entry[${key}]`] ?? data[key]
 }
 
-async function confirmation(c:Parameters<typeof render>[0],data:Record<string,string|string[]>,existing?:Entry) {
-  const accountId=inputValue(data,'account_id') ?? existing?.account_id
-  const account=await getAccount(c.env.DB,accountId)
-  const day=date(typeof inputValue(data,'date')==='string' ? inputValue(data,'date') as string : existing?.date ?? today())
-  if(day>today()) throw new InputError('Balance date cannot be in the future.')
-  const amount=decimal(inputValue(data,'amount') ?? existing?.amount,'Balance').toFixed()
-  const target=new Money(amount)
-  const baselineDate=existing?.date ?? day
-  const [before,atTarget]=await Promise.all([
-    c.env.COMPUTE.getByName('report').reportAt(baselineDate),
-    c.env.COMPUTE.getByName('report').reportAt(day),
-  ])
-  const old=before.accounts.find((item)=>item.id===account.id)
-  const next=atTarget.accounts.find((item)=>item.id===account.id)
-  const oldBalance=new Money(old?.balance ?? account.opening_balance)
-  const oldCash=new Money(old?.cash ?? account.opening_balance)
-  const currentAtTarget=new Money(next?.balance ?? account.opening_balance)
-  const cashAtTarget=new Money(next?.cash ?? account.opening_balance)
-  const newCash=cashAtTarget.plus(target.minus(currentAtTarget))
+function draftFrom(data: ValuationFields, fallback: ValuationDraft): ValuationDraft {
+  const date = inputValue(data, 'date') ?? fallback.date
+  const amount = inputValue(data, 'amount') ?? fallback.amount
+  const notes = inputValue(data, 'notes') ?? fallback.notes
+  return { date:typeof date === 'string' ? date : '', amount:typeof amount === 'string' ? amount : '', notes:typeof notes === 'string' ? notes : undefined }
+}
+
+function validationMessage(c: AppContext, error: unknown) {
+  if (c.req.header('Accept')?.includes('application/json')) throw error
+  if (error instanceof InputError && error.status === 422) return error.message
+  if (error instanceof Error && error.message.includes('UNIQUE constraint failed: entries.account_id, entries.date'))
+    return 'This account already has a valuation for this date.'
+  throw error
+}
+
+function renderInvalidValuation(c: AppContext, title: string, content: Child, frame: 'modal' | 'drawer') {
+  const requestedFrame = c.req.header('Turbo-Frame')
+  if (requestedFrame !== frame && c.req.header('Accept')?.includes('text/vnd.turbo-stream.html')) {
+    c.header('Vary', 'Accept, Turbo-Frame')
+    return c.html(<>
+      {frame === 'drawer' && <turbo-stream action="update" target="modal"><template></template></turbo-stream>}
+      <turbo-stream action="replace" target={frame}><template>{content}</template></turbo-stream>
+    </>, 422, { 'Content-Type':'text/vnd.turbo-stream.html; charset=UTF-8' })
+  }
+  return render(c, title, content, 422, { frame })
+}
+
+function balanceModal(account: Pick<Awaited<ReturnType<typeof getAccount>>, 'id' | 'currency'>, draft: ValuationDraft,
+  currentDay: string, minimum: string, entryId?: string, error?: string) {
+  const title = entryId ? 'Update balance' : 'Set account balance'
+  return <Dialog title={title}>
+    <BalanceForm accountId={account.id} currency={account.currency} entryId={entryId} draft={draft} today={currentDay} minimum={minimum} error={error} />
+  </Dialog>
+}
+
+async function confirmation(c: AppContext, data: ValuationFields, existing?: Entry) {
+  const accountId=existing?.account_id ?? inputValue(data,'account_id')
+  const [account, timeZone] = await Promise.all([getAccount(c.env.DB, accountId), familyTimeZone(c.env.DB)])
+  const currentDay = today(timeZone)
+  const fallback = { date:existing?.date ?? currentDay, amount:existing?.amount ?? '', notes:existing?.notes ?? undefined }
+  let day: string, amount: string
+  try {
+    day = entryDate(inputValue(data,'date') ?? fallback.date, timeZone)
+    amount = decimal(inputValue(data,'amount') ?? fallback.amount, 'Balance').toFixed()
+  } catch (error) {
+    const message = validationMessage(c, error)
+    const draft = draftFrom(data, fallback)
+    return renderInvalidValuation(c, existing ? 'Update balance' : 'Set account balance',
+      balanceModal(account, draft, currentDay, minimumEntryDate(timeZone), existing?.id, message), 'modal')
+  }
+  let cash = '0'
+  if (account.type === 'investment') {
+    const balances = await c.env.COMPUTE.getByName('report').accountActivityBalances(account.id, [day])
+    const balance = balances[day]
+    if (balance) cash = new Money(amount).minus(balance.end_non_cash_balance).toFixed()
+  }
+  const title = existing ? 'Update balance' : 'Confirm new balance'
   const postPath=existing ? `/valuations/${existing.id}` : '/valuations'
-  return render(c,'Confirm new balance',<Dialog title="Confirm balance adjustment">
-    <div class="space-y-4">
-      <p class="text-sm text-secondary">Review how this reconciliation changes the account balance.</p>
-      <Panel title={account.name}><dl class="space-y-3 text-sm">
-        <div class="flex justify-between"><dt class="text-secondary">Date</dt><dd>{day}</dd></div>
-        <div class="flex justify-between"><dt class="text-secondary">Balance before</dt><dd>{formatMoney(oldBalance,account.currency)}</dd></div>
-        <div class="flex justify-between"><dt class="text-secondary">New balance</dt><dd>{formatMoney(target,account.currency)}</dd></div>
-        <div class="flex justify-between"><dt class="text-secondary">Cash before</dt><dd>{formatMoney(oldCash,account.currency)}</dd></div>
-        <div class="flex justify-between"><dt class="text-secondary">Cash after</dt><dd>{formatMoney(newCash,account.currency)}</dd></div>
-      </dl></Panel>
-      <form method="post" action={postPath} data-turbo-frame="_top" class="space-y-3">
-        <input type="hidden" name="entry[account_id]" value={account.id} />
-        <input type="hidden" name="entry[date]" value={day} />
-        <input type="hidden" name="entry[amount]" value={amount} />
-        {existing && <input type="hidden" name="entry[notes]" value={String(inputValue(data,'notes') ?? existing.notes ?? '')} />}
-        <Buttonish type="submit" classes="w-full justify-center">Confirm balance</Buttonish>
-        <a class="button-secondary block text-center" href={existing ? `/valuations/${existing.id}` : `/valuations/new?account_id=${account.id}`} data-turbo-frame="modal">Edit</a>
-      </form>
-    </div>
+  return render(c,title,<Dialog title={title}>
+    <form method="post" action={postPath} data-turbo-frame="_top" class="space-y-4">
+      {existing ? <input type="hidden" name="_method" value="patch" /> : <input type="hidden" name="entry[account_id]" value={account.id} />}
+      <input type="hidden" name="entry[date]" value={day} />
+      <input type="hidden" name="entry[amount]" value={amount} />
+      <ConfirmationContents account={account} day={day} amount={amount} cash={cash} updating={Boolean(existing)} />
+      <Buttonish type="submit" classes="w-full justify-center">{existing ? 'Update' : 'Confirm'}</Buttonish>
+    </form>
   </Dialog>,200,{frame:'modal'})
 }
 
 valuationRoutes.get('/valuations/new',async(c)=>{
-  const account=await getAccount(c.env.DB,c.req.query('account_id'))
-  return render(c,'New balance',<Dialog title="Set account balance">
-    <form method="post" action="/valuations/confirm_create" class="space-y-3">
-      <input type="hidden" name="entry[account_id]" value={account.id} />
-      <Field name="entry[date]" label="Date" type="date" value={today()} required />
-      <Field name="entry[amount]" label="Balance" inputMode="decimal" required />
-      <Buttonish type="submit">Continue</Buttonish>
-    </form>
-  </Dialog>,200,{frame:'modal'})
+  const [account,timeZone] = await Promise.all([getAccount(c.env.DB,c.req.query('account_id')), familyTimeZone(c.env.DB)])
+  const currentDay = today(timeZone)
+  return render(c,'New balance',balanceModal(account, { date:currentDay, amount:'' }, currentDay, minimumEntryDate(timeZone)),200,{frame:'modal'})
 })
 
 valuationRoutes.post('/valuations/confirm_create',async(c)=>confirmation(c,await form(c)))
@@ -75,47 +101,61 @@ valuationRoutes.post('/valuations/:id/confirm_update',async(c)=>{
 })
 valuationRoutes.post('/valuations',async(c)=>{
   const data=await form(c)
-  await saveValuation(c.env.DB,{
-    account_id:inputValue(data,'account_id'),date:inputValue(data,'date'),amount:inputValue(data,'amount'),notes:inputValue(data,'notes'),
-  })
-  return redirect(c,'/accounts/'+String(inputValue(data,'account_id')),'Account balance updated')
+  const account = await getAccount(c.env.DB, inputValue(data,'account_id'))
+  try {
+    await saveValuation(c.env.DB, { account_id:account.id, date:inputValue(data,'date'), amount:inputValue(data,'amount'), notes:inputValue(data,'notes') })
+  } catch (error) {
+    const message = validationMessage(c, error)
+    const timeZone = await familyTimeZone(c.env.DB)
+    const currentDay = today(timeZone)
+    return renderInvalidValuation(c, 'Set account balance',
+      balanceModal(account, draftFrom(data, { date:currentDay, amount:'' }), currentDay, minimumEntryDate(timeZone), undefined, message), 'modal')
+  }
+  return redirect(c,`/accounts/${account.id}`,'Account balance updated')
 })
 
-valuationRoutes.get('/valuations/:id',async(c)=>{
-  const entry=await getEntry(c.env.DB,c.req.param('id'))
-  if(entry.kind!=='valuation') throw new InputError('Valuation not found.',404)
-  return render(c,'Edit balance',<><Heading title="Edit balance" /><Panel>
-    <form method="post" action={`/valuations/${entry.id}/confirm_update`} class="grid max-w-xl gap-3">
-      <input type="hidden" name="entry[account_id]" value={entry.account_id} />
-      <Field name="entry[date]" label="Date" type="date" value={entry.date} required />
-      <Field name="entry[amount]" label="Balance" value={entry.amount} inputMode="decimal" required />
-      <label class="grid gap-1.5"><span class="text-sm font-medium">Notes</span><textarea name="entry[notes]">{entry.notes ?? ''}</textarea></label>
-      <Buttonish type="submit">Continue</Buttonish>
-    </form></Panel>
-    <Panel title="Details"><form method="post" action={`/valuations/${entry.id}`} data-controller="auto-submit-form"
-      data-auto-submit-form-trigger-event-value="blur" class="grid gap-2">
-      <input type="hidden" name="account_id" value={entry.account_id} />
-      <label class="grid gap-1.5"><span class="text-sm font-medium">Notes</span><textarea name="notes" rows={5}
-        data-auto-submit-form-target="auto">{entry.notes ?? ''}</textarea></label>
-    </form></Panel>
-    <Panel><PostButton action={`/valuations/${entry.id}/delete`} danger>Delete balance</PostButton></Panel></>,200,{frame:'modal'})
+valuationRoutes.get('/valuations/:id', async (c) => {
+  const [entry, currentDay] = await Promise.all([getEntry(c.env.DB, c.req.param('id')), familyToday(c.env.DB)])
+  if (entry.kind !== 'valuation') throw new InputError('Valuation not found.', 404)
+  return render(c, entry.name, <ValuationDrawer entry={entry} draft={{ date:entry.date, amount:entry.amount }} today={currentDay} />, 200, { frame:'drawer' })
 })
 valuationRoutes.on(['PUT','PATCH','POST'],'/valuations/:id',async(c)=>{
   const entry=await getEntry(c.env.DB,c.req.param('id'))
   if(entry.kind!=='valuation') throw new InputError('Valuation not found.',404)
   const data=await form(c)
-  const accountId=inputValue(data,'account_id') ?? entry.account_id
-  const dateValue=inputValue(data,'date'),amountValue=inputValue(data,'amount')
-  if(dateValue===undefined && amountValue===undefined) {
-    const notes=inputValue(data,'notes')
-    if(typeof notes==='string') await sql(c.env.DB,'UPDATE entries SET notes=?,updated_at=? WHERE id=?',notes,new Date().toISOString(),entry.id).run()
-    return c.body(null,200)
+  if(data._method==='delete') {
+    await deleteEntry(c.env.DB,entry.id)
+    return redirect(c,'/accounts/'+entry.account_id)
   }
-  await saveValuation(c.env.DB,{account_id:accountId,date:dateValue ?? entry.date,
-    amount:amountValue ?? entry.amount,notes:inputValue(data,'notes')},entry.id)
+  const accountId=entry.account_id
+  const dateValue = inputValue(data,'date')
+  const amountValue = inputValue(data,'amount')
+  try {
+    // Rails saves notes independently, including when a later reconciliation is rejected.
+    const notes = inputValue(data, 'notes')
+    if (notes !== undefined && !(typeof notes === 'string' && !notes.trim())) {
+      optional(notes, 'Notes', 4096)
+      if (typeof notes === 'string') {
+        await sql(c.env.DB, 'UPDATE entries SET notes=?,updated_at=? WHERE id=?', notes, new Date().toISOString(), entry.id).run()
+      }
+    }
+    if (dateValue === undefined && amountValue === undefined) return c.body(null, 200)
+    await saveValuation(c.env.DB, { account_id:accountId, date:dateValue ?? entry.date, amount:amountValue ?? entry.amount }, entry.id)
+  } catch (error) {
+    const message = validationMessage(c, error)
+    const draft = draftFrom(data, { date:entry.date, amount:entry.amount, notes:entry.notes ?? undefined })
+    const currentDay = await familyToday(c.env.DB)
+    return renderInvalidValuation(c, entry.name, <ValuationDrawer entry={entry} draft={draft} today={currentDay} error={message} />, 'drawer')
+  }
   return redirect(c,'/accounts/'+String(accountId),'Account balance updated')
 })
 valuationRoutes.post('/valuations/:id/delete',async(c)=>{
+  const entry=await getEntry(c.env.DB,c.req.param('id'))
+  if(entry.kind!=='valuation') throw new InputError('Valuation not found.',404)
+  await deleteEntry(c.env.DB,entry.id)
+  return redirect(c,'/accounts/'+entry.account_id)
+})
+valuationRoutes.delete('/valuations/:id',async(c)=>{
   const entry=await getEntry(c.env.DB,c.req.param('id'))
   if(entry.kind!=='valuation') throw new InputError('Valuation not found.',404)
   await deleteEntry(c.env.DB,entry.id)

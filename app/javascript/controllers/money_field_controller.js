@@ -1,5 +1,5 @@
 import { Controller } from "@hotwired/stimulus";
-import { CurrenciesService } from "services/currencies_service";
+import { CurrenciesService } from "../services/currencies_service.js";
 
 // Connects to data-controller="money-field"
 // when currency select change, update the input value with the correct placeholder and step

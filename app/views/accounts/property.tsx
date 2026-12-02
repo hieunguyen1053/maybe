@@ -1,6 +1,6 @@
 import { Buttonish, Dialog } from '../../components/DS/buttonish'
 import type { Account } from '../../models/ledger'
-import { Field, Select } from '../layouts/application'
+import { Field, MoneyField, Select } from '../layouts/application'
 
 const subtypes = [
   { value: 'single_family_home', label: 'Single Family Home' },
@@ -54,7 +54,8 @@ export function PropertyBalanceForm({ account, balance, notice }: { account: Acc
       <form method="post" action={`/properties/${account.id}/update_balances`} class="grid min-w-0 flex-1 content-start gap-3">
         <input type="hidden" name="_method" value="patch" />
         {notice && <p role="status" class="text-sm text-green-700">{notice}</p>}
-        <Field name="account[balance]" label="Estimated market value" inputMode="decimal" value={balance ?? '0'} required />
+        <MoneyField name="account[balance]" currencyName="account[currency]" label="Estimated market value"
+          value={balance??'0'} currency={account.currency} required />
         <p class="text-xs text-secondary">An estimate of the property’s current market value.</p>
         <div class="flex justify-end"><Buttonish type="submit">{account.status === 'active' ? 'Save' : 'Next'}</Buttonish></div>
       </form>

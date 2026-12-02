@@ -1,23 +1,36 @@
 import { raw } from 'hono/html'
 import type { Child } from 'hono/jsx'
-import { Activity, ArrowRightLeft, Bitcoin, CarFront, ChartLine, CircleMinus, CirclePlus, House, Landmark, ArrowLeft, ArrowRight, ArrowUpDown, Box, Calendar, ChartPie, ChevronDown, ChevronLeft, ChevronRight, CreditCard, Trash2,
-  Download, Ellipsis, GitBranch, HandCoins, HardDriveUpload, Layers, ListFilter, LogOut, Map, Megaphone, MessageCircleQuestion, Minus, PanelLeft, Plus,
-  RefreshCw, Search, Settings, Shapes, Store, Tags, TriangleAlert, Wallet, X } from 'lucide-static'
+import { Activity, ArrowRightLeft, Bitcoin, CarFront, ChartLine, CircleMinus, CirclePlus, House, Landmark, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Box, Calendar, ChartPie, ChevronDown, ChevronLeft, ChevronRight, CreditCard, Trash2,
+  Ambulance, Apple, Award, Baby, Battery, BedSingle, Beer, Bluetooth, Book, Briefcase, Building, Bus, Camera, CircleDollarSign, CookingPot, Cookie, CornerDownRight,
+  Download, Dices, Dog, Drama, Drill, Drum, Dumbbell, Ellipsis, Gamepad2, GitBranch, GraduationCap, HandCoins, HandHelping, HardDriveUpload, Heart, IceCreamCone,
+  Info, Layers, Lightbulb, ListFilter, LogOut, Map, Megaphone, MessageCircleQuestion, Minus, Palette, PanelLeft, Phone, PiggyBank, Pill, Pizza, Plane, Plus, Printer, Puzzle, Ribbon,
+  Pencil, RefreshCw, Search, Settings, Shapes, Store, Tags, TriangleAlert, Wallet, X } from 'lucide-static'
+import { ShieldPlus, Tag, Ticket, Trees } from 'lucide-static'
 
 const icons = {
   'arrow-right-left': ArrowRightLeft, 'minus-circle': CircleMinus, 'plus-circle': CirclePlus, bitcoin: Bitcoin, 'car-front': CarFront,
-  'chart-line': ChartLine, house: House, landmark: Landmark, 'hand-coins': HandCoins, activity: Activity, 'arrow-left': ArrowLeft, 'arrow-right': ArrowRight, 'arrow-up-down': ArrowUpDown, box: Box,
-  calendar: Calendar, 'pie-chart': ChartPie, 'chevron-down': ChevronDown, 'chevron-left': ChevronLeft, 'chevron-right': ChevronRight,
+  'chart-line': ChartLine, house: House, landmark: Landmark, 'hand-coins': HandCoins, activity: Activity, 'arrow-down': ArrowDown, 'arrow-left': ArrowLeft, 'arrow-right': ArrowRight, 'arrow-up': ArrowUp, 'arrow-up-down': ArrowUpDown, box: Box,
+  calendar: Calendar, 'pie-chart': ChartPie, 'chevron-down': ChevronDown, 'chevron-left': ChevronLeft, 'chevron-right': ChevronRight, pencil: Pencil,
+  ambulance: Ambulance, apple: Apple, award: Award, baby: Baby, battery: Battery, 'bed-single': BedSingle, beer: Beer, bluetooth: Bluetooth, book: Book,
+  briefcase: Briefcase, building: Building, bus: Bus, camera: Camera, 'circle-dollar-sign': CircleDollarSign, 'cooking-pot': CookingPot, cookie: Cookie,
+  'corner-down-right': CornerDownRight, dices: Dices, dog: Dog, drama: Drama, drill: Drill, drum: Drum, dumbbell: Dumbbell, 'gamepad-2': Gamepad2,
+  'graduation-cap': GraduationCap, 'hand-helping': HandHelping, heart: Heart, 'ice-cream-cone': IceCreamCone, lightbulb: Lightbulb, phone: Phone,
+  'piggy-bank': PiggyBank, pill: Pill, pizza: Pizza, plane: Plane, printer: Printer, puzzle: Puzzle, ribbon: Ribbon, 'shield-plus': ShieldPlus,
+  tag: Tag, ticket: Ticket, trees: Trees,
   'credit-card': CreditCard, download: Download, ellipsis: Ellipsis, 'git-branch': GitBranch, 'hard-drive-upload': HardDriveUpload,
-  layers: Layers, 'list-filter': ListFilter, 'log-out': LogOut, map: Map, megaphone: Megaphone, 'message-circle-question': MessageCircleQuestion, 'panel-left': PanelLeft, plus: Plus,
+  info: Info, layers: Layers, 'list-filter': ListFilter, 'log-out': LogOut, map: Map, megaphone: Megaphone, 'message-circle-question': MessageCircleQuestion, palette: Palette, 'panel-left': PanelLeft, plus: Plus,
   'refresh-cw': RefreshCw, search: Search, settings: Settings, shapes: Shapes, store: Store, tags: Tags, 'trash-2': Trash2, 'triangle-alert': TriangleAlert, wallet: Wallet, minus: Minus, x: X,
 } as const
 
 export type IconName = keyof typeof icons
 type IconColor = 'default' | 'current' | 'white' | 'warning'
 
-export function Icon({ name, size = 'md', color = 'default' }: { name: IconName; size?: 'sm' | 'md' | 'lg'; color?: IconColor }) {
-  const sizeClass = { sm: 'w-4 h-4', md: 'w-5 h-5', lg: 'w-6 h-6' }[size]
+export function safeIconName(value: string): IconName {
+  return Object.prototype.hasOwnProperty.call(icons, value) ? value as IconName : 'shapes'
+}
+
+export function Icon({ name, size = 'md', color = 'default' }: { name: IconName; size?: 'sm' | 'md' | 'lg' | 'xl'; color?: IconColor }) {
+  const sizeClass = { sm: 'w-4 h-4', md: 'w-5 h-5', lg: 'w-6 h-6', xl: 'w-8 h-8' }[size]
   const colorClass = { default: 'fg-gray', current: 'text-current', white: 'fg-inverse', warning: 'text-warning' }[color]
   return raw(icons[name].replace('<svg', `<svg aria-hidden="true" class="shrink-0 ${sizeClass} ${colorClass}"`))
 }
@@ -51,8 +64,8 @@ export function TurboFrame({ id, source, loading, children, classes }: {
   return <turbo-frame id={id} src={source} loading={loading} class={classes}>{children}</turbo-frame>
 }
 
-export function Dialog({ title, children, variant = 'modal', subtitle }: {
-  title: string; children?: Child; variant?: 'modal' | 'drawer'; subtitle?: string
+export function Dialog({ title, children, variant = 'modal', subtitle, header }: {
+  title: Child; children?: Child; variant?: 'modal' | 'drawer'; subtitle?: string; header?: Child
 }) {
   const drawer = variant === 'drawer'
   return <TurboFrame id={variant}><dialog class={`w-full h-full bg-transparent theme-dark:backdrop:bg-alpha-black-900 backdrop:bg-overlay ${drawer ? 'lg:p-3' : 'lg:p-1'}`}
@@ -62,11 +75,12 @@ export function Dialog({ title, children, variant = 'modal', subtitle }: {
       <div class={`flex flex-col bg-container rounded-xl shadow-border-xs mx-3 lg:mx-0 w-full overflow-hidden ${drawer ? 'lg:w-[550px] h-full' : 'max-h-full lg:max-w-[550px]'}`}
         data-DS--dialog-target="content">
         <div class="grow overflow-y-auto py-4 space-y-4 flex flex-col">
-          <header class="px-4 flex flex-col gap-2">
+          <header class={`px-4 flex flex-col gap-2 ${header ? 'relative' : ''}`}>
             <div class="flex items-center justify-between gap-2">
-              <h2 class={drawer ? 'font-medium text-primary text-lg' : 'font-medium text-primary'}>{title}</h2>
-              <Buttonish icon="x" variant="icon" classes="ml-auto" action="DS--dialog#close" label="Close" />
+              {header ? <h2 class="sr-only">{title}</h2> : <h2 class={drawer ? 'font-medium text-primary text-lg' : 'font-medium text-primary'}>{title}</h2>}
+              <Buttonish icon="x" variant="icon" classes={header ? 'ml-auto absolute top-3 right-3 z-10' : 'ml-auto'} action="DS--dialog#close" label="Close" />
             </div>
+            {header}
             {subtitle && <p class="text-sm text-secondary">{subtitle}</p>}
           </header>
           <div class="px-4 grow">{children}</div>

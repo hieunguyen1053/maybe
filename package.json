@@ -2,6 +2,7 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.1",
     "@cloudflare/workers-types": "^5.20261129.1",
+    "@modelcontextprotocol/client": "^2.4.0",
     "@tailwindcss/forms": "^0.5.11",
     "@tailwindcss/typography": "^0.5.20",
     "@tailwindcss/vite": "^4.3.5",
@@ -26,8 +27,8 @@
     "dev": "npm run build:assets && wrangler dev --local --ip 127.0.0.1",
     "db:migrate": "wrangler d1 migrations apply DB --local",
     "bootstrap:admin": "node bin/bootstrap-admin.mjs",
-		"build:currencies": "node config/generators/build-currencies.mjs",
-		"build:assets": "npm run build:currencies && vite build",
+    "build:currencies": "node config/generators/build-currencies.mjs",
+    "build:assets": "npm run build:currencies && vite build",
     "build": "npm run build:assets && wrangler deploy --dry-run --outdir .wrangler/dry-run",
     "typecheck": "tsc --noEmit && tsc -p app/javascript/tsconfig.workers.json",
     "test": "npm run build:assets && vitest run",
@@ -47,6 +48,7 @@
     "@github/hotkey": "^4.0.1",
     "@hotwired/stimulus": "^3.2.2",
     "@hotwired/turbo": "^8.0.23",
+    "@modelcontextprotocol/server": "^2.4.0",
     "@simonwep/pickr": "^1.10.3",
     "d3": "^7.9.2",
     "d3-array": "^3.2.5",
@@ -59,6 +61,7 @@
     "openai": "^7.66.0",
     "otpauth": "^9.6.0",
     "papaparse": "^5.7.1",
-    "yaml": "^2.9.1"
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
   }
 }

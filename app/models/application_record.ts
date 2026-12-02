@@ -32,11 +32,34 @@ export function optional(value: unknown, label: string, max = 240) {
   return value === undefined || value === null || value === '' ? null : required(value, label, max)
 }
 
-export function today() {
+export const defaultTimeZone='Asia/Ho_Chi_Minh'
+
+export function today(timeZone=defaultTimeZone) {
   const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit',
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
   }).formatToParts()
   return ['year', 'month', 'day'].map((name) => parts.find((part) => part.type === name)?.value).join('-')
+}
+
+export async function familyTimeZone(db:D1Database) {
+  const preference=await first<{timezone:string}>(db,'SELECT timezone FROM family_preferences WHERE id=1')
+  return preference?.timezone||defaultTimeZone
+}
+
+export async function familyToday(db:D1Database) {
+  return today(await familyTimeZone(db))
+}
+
+export async function familyCurrency(db: D1Database) {
+  const preference = await first<{ currency: string }>(db, 'SELECT currency FROM family_preferences WHERE id=1')
+  return preference?.currency ?? 'VND'
+}
+
+export function minimumEntryDate(timeZone=defaultTimeZone) {
+  const [year, month, day] = today(timeZone).split('-').map(Number)
+  const supportedYear = year - 30
+  const supportedDay = Math.min(day, new Date(Date.UTC(supportedYear, month, 0)).getUTCDate())
+  return `${supportedYear}-${String(month).padStart(2, '0')}-${String(supportedDay).padStart(2, '0')}`
 }
 
 export function date(value: unknown) {
@@ -47,11 +70,22 @@ export function date(value: unknown) {
   return day
 }
 
+export function entryDate(value: unknown,timeZone=defaultTimeZone) {
+  const day = date(value)
+  const minimum = minimumEntryDate(timeZone)
+  if (day <= minimum) throw new InputError(`Date must be greater than ${minimum}.`)
+  return day
+}
+
+export function iso8601Seconds(timestamp: string) {
+  return new Date(timestamp).toISOString().replace(/\.\d{3}Z$/, 'Z')
+}
+
 export function pageParams(query: Record<string, string>, fallback = 25) {
   const page = Number(query.page)
   const perPage = Number(query.per_page)
   return {
-    page: Number.isSafeInteger(page) && page > 0 && page < 1_000_000 ? page : 1,
+    page: Number.isInteger(page) && page > 0 ? Math.min(page, Number.MAX_SAFE_INTEGER) : 1,
     perPage: Number.isInteger(perPage) && perPage >= 1 && perPage <= 100 ? perPage : fallback,
   }
 }

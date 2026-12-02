@@ -38,16 +38,21 @@ export function currencyData(value: unknown = 'VND'): CurrencyData {
   return currencies[code.toLowerCase() as keyof typeof currencies] as CurrencyData
 }
 
+export function currencyStep(value:unknown='VND') {
+  const data=currencyData(value)
+  return 1 / 10 ** data.default_precision
+}
+
 export function currencyOptions() {
   return Object.values(currencies as unknown as Record<string,CurrencyData>)
     .sort((a,b)=>a.priority-b.priority || a.name.localeCompare(b.name))
     .map((item)=>({value:item.iso_code,label:item.iso_code+' · '+item.name}))
 }
 
-export function formatMoney(value: string | Decimal, code = 'VND') {
+export function formatMoney(value: string | Decimal, code = 'VND', { precision }: { precision?: number } = {}) {
   const number = new Money(value)
   const data=currencyData(code)
-  const amount=number.abs().toFixed(data.default_precision)
+  const amount=number.abs().toFixed(precision ?? data.default_precision)
   const [integer,fraction]=amount.split('.')
   const grouped=integer.replace(/\B(?=(\d{3})+(?!\d))/g,data.delimiter)
   const numeric=fraction === undefined ? grouped : grouped+data.separator+fraction

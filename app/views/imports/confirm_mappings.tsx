@@ -10,8 +10,8 @@ export type ImportMappings = {
   tags: Tag[]
 }
 
-export function ConfirmMappings({ mappings, kind, mapping, defaultDateFormat='%m-%d-%Y' }: {
-  mappings: ImportMappings; kind: ImportKind; mapping: Record<string, any>; defaultDateFormat?: string
+export function ConfirmMappings({ mappings, kind, mapping }: {
+  mappings: ImportMappings; kind: ImportKind; mapping: Record<string, any>
 }) {
   const types = [
     { value: 'depository', label: 'Depository' }, { value: 'investment', label: 'Investment' },
@@ -44,27 +44,5 @@ export function ConfirmMappings({ mappings, kind, mapping, defaultDateFormat='%m
         return <Select name={importMapKey('tags',value)} label={value} selected={existing?.id ?? '__new__'} options={[
           {value:'__new__',label:'Add as new tag'},...mappings.tags.map((item)=>({value:item.id,label:item.name}))]} />
       })}</div></section> : null}
-    {kind !== 'accounts' && <section class="grid gap-3 sm:grid-cols-2">
-      <Select name="date_format" label="Date format" selected={mapping.__configuration?.dateFormat ?? mapping.__date_format ?? defaultDateFormat} options={[
-        ['%m-%d-%Y','MM-DD-YYYY'],['%d.%m.%Y','DD.MM.YYYY'],['%d-%m-%Y','DD-MM-YYYY'],['%Y-%m-%d','YYYY-MM-DD'],
-        ['%d/%m/%Y','DD/MM/YYYY'],['%Y/%m/%d','YYYY/MM/DD'],['%m/%d/%Y','MM/DD/YYYY'],['%e/%m/%Y','D/MM/YYYY'],['%Y.%m.%d','YYYY.MM.DD'],
-      ].map(([value,label])=>({value,label}))} />
-      <Select name="number_format" label="Number format" selected={mapping.__configuration?.numberFormat ?? mapping.__number_format ?? '1,234.56'}
-        options={['1,234.56','1.234,56','1 234,56','1,234'].map((value)=>({value,label:value}))} />
-      {['transactions','mint'].includes(kind) && <Select name="signage_convention" label="Amount type"
-        selected={mapping.__configuration?.signageConvention ?? mapping.__signage_convention ?? 'inflows_positive'}
-        options={[{value:'inflows_positive',label:'Incomes are positive'},{value:'inflows_negative',label:'Incomes are negative'}]} />}
-      {kind === 'transactions' && <>
-        <Select name="amount_type_strategy" label="Amount type strategy"
-          selected={mapping.__configuration?.amountTypeStrategy ?? mapping.__amount_type_strategy ?? 'signed_amount'}
-          options={[{value:'signed_amount',label:'Signed amount'},{value:'custom_column',label:'Custom column'}]} />
-        {mapping.entity_type !== undefined && <Select name="amount_type_inflow_value" label="Income value"
-          selected={mapping.__configuration?.amountTypeInflowValue ?? mapping.__amount_type_inflow_value ?? mappings.values.entity_type?.[0]}
-          options={(mappings.values.entity_type ?? []).map((value)=>({value,label:value}))} />}
-      </>}
-      {kind === 'trades' && <Select name="signage_convention" label="Quantity sign convention"
-        selected={mapping.__configuration?.signageConvention ?? mapping.__signage_convention ?? 'inflows_positive'}
-        options={[{value:'inflows_positive',label:'Buys are positive qty'},{value:'inflows_negative',label:'Buys are negative qty'}]} />}
-    </section>}
   </div>
 }

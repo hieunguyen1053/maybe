@@ -3,12 +3,12 @@ import { decimal, Money } from '../../lib/money'
 import type { Entry } from './ledger'
 
 export type RuleCondition =
-  | { field: 'name'; operator: '=' | '!=' | 'contains' | 'not_contains' | 'starts_with' | 'ends_with'; value: string }
+  | { field: 'name'; operator: '=' | 'contains'; value: string }
   | { field: 'amount'; operator: '=' | '!=' | '>' | '>=' | '<' | '<='; value: string }
-  | { field: 'merchant'; operator: '=' | '!='; value: string }
+  | { field: 'merchant'; operator: '='; value: string }
 export type RuleGroup = { operator: 'and' | 'or'; conditions: RuleCondition[] }
 export type RuleAction = { kind: 'category' | 'merchant' | 'tag' | 'rename' | 'ai_category' | 'ai_merchant'; value: string | null }
-export type Rule = { id: string; name: string; active: number; conditions: string; action: string; effective_date: string }
+export type Rule = { id: string; name: string; active: number; conditions: string; action: string; effective_date: string; created_at?: string; updated_at?: string }
 type Input = Record<string, unknown>
 
 export const actionKinds: RuleAction['kind'][] = ['category', 'merchant', 'tag', 'rename', 'ai_category', 'ai_merchant']
@@ -17,11 +17,11 @@ function checkCondition(row: Input): RuleCondition {
   const name = required(row.field, 'Condition type')
   const op = required(row.operator, 'Operator')
   const value = required(row.value, 'Value')
-  if (name === 'name' && ['=', '!=', 'contains', 'not_contains', 'starts_with', 'ends_with'].includes(op))
+  if (name === 'name' && ['=', 'contains'].includes(op))
     return { field: name, operator: op as Extract<RuleCondition, { field: 'name' }>['operator'], value }
   if (name === 'amount' && ['=', '!=', '>', '>=', '<', '<='].includes(op))
     return { field: name, operator: op as Extract<RuleCondition, { field: 'amount' }>['operator'], value: decimal(value).toFixed() }
-  if (name === 'merchant' && (op === '=' || op === '!=')) return { field: name, operator: op, value }
+  if (name === 'merchant' && op === '=') return { field: name, operator: op, value }
   throw new InputError('Invalid rule condition')
 }
 
@@ -44,17 +44,15 @@ export function actionsFor(rule: Rule) {
 export function matchesRule(entry: Pick<Entry, 'name' | 'amount' | 'merchant_id' | 'date'>, rule: Rule) {
   if (entry.date < rule.effective_date) return false
   function applies(condition: RuleCondition) {
-    if (condition.field === 'merchant') return condition.operator === '=' ? entry.merchant_id === condition.value : entry.merchant_id !== condition.value
+    if (condition.field === 'merchant') return entry.merchant_id === condition.value
     if (condition.field === 'amount') {
       const value = new Money(entry.amount).abs()
       return { '=': () => value.eq(condition.value), '!=': () => !value.eq(condition.value),
         '>': () => value.gt(condition.value), '>=': () => value.gte(condition.value),
         '<': () => value.lt(condition.value), '<=': () => value.lte(condition.value) }[condition.operator]()
     }
-    const name = entry.name.toLowerCase()
-    const value = condition.value.toLowerCase()
-    return { '=': () => name === value, '!=': () => name !== value, contains: () => name.includes(value),
-      not_contains: () => !name.includes(value), starts_with: () => name.startsWith(value), ends_with: () => name.endsWith(value) }[condition.operator]()
+    if(condition.operator==='=') return entry.name===condition.value
+    return entry.name.toLowerCase().includes(condition.value.toLowerCase())
   }
   return groupsFor(rule).every((group) => group.operator === 'or' ? group.conditions.some(applies) : group.conditions.every(applies))
 }
@@ -97,8 +95,10 @@ export async function saveRule(db: D1Database, data: Input, id?: string) {
   }
   if (!actions.length) throw new InputError('Every rule must have at least 1 action')
   const key = id ?? crypto.randomUUID()
-  await sql(db, `INSERT INTO rules(id,name,conditions,action,active,effective_date) VALUES (?,?,?,?,?,?)
-    ON CONFLICT(id) DO UPDATE SET name=excluded.name,conditions=excluded.conditions,action=excluded.action,active=excluded.active,effective_date=excluded.effective_date`,
-    key, name, JSON.stringify(conditions), JSON.stringify(actions), data.active === '0' ? 0 : 1, effectiveDate).run()
+  const now = new Date().toISOString()
+  await sql(db, `INSERT INTO rules(id,name,conditions,action,active,effective_date,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET name=excluded.name,conditions=excluded.conditions,action=excluded.action,active=excluded.active,
+      effective_date=excluded.effective_date,updated_at=excluded.updated_at`,
+    key, name, JSON.stringify(conditions), JSON.stringify(actions), data.active === '0' ? 0 : 1, effectiveDate, now, now).run()
   return key
 }

@@ -25,7 +25,7 @@ export async function scheduleFamilyExports(env: Bindings) {
   if (list.length) await env.JOBS.sendBatch(list.map(({ id }) => ({ body: { id: familyExportMessage(id) } })))
 }
 
-export async function writeFamilyExport(env: Bindings, id: string, createdAt: string, balances: Record<string, string>) {
+export async function writeFamilyExport(env: Bindings, id: string, createdAt: string, balances: Record<string, string | {balance:string;cash:string}>) {
   const db = env.DB
   const revision = await first<{ revision: number }>(db, 'SELECT revision FROM ledger_revision WHERE id=1')
   const data = await buildFamilyArchive(db, createdAt, balances)

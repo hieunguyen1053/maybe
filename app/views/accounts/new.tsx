@@ -1,7 +1,7 @@
 import { Buttonish, Dialog, FilledIcon, type IconName } from '../../components/DS/buttonish'
 import type { Account } from '../../models/ledger'
 import { accountDetailFields, accountDetailName, accountables } from '../../models/account/accountable'
-import { currencyOptions } from '../../../lib/money'
+import { MoneyField } from '../layouts/application'
 
 const itemClass = 'flex items-center gap-4 w-full text-center focus:outline-hidden hover:bg-surface-hover focus:bg-surface-hover fg-primary border border-transparent block px-2 rounded-lg p-2'
 export function AccountTypePicker({ classification, returnTo }: { classification?: string; returnTo?: string }) {
@@ -49,14 +49,8 @@ export function AccountForm({ item, account, balance, returnTo }: {
         <input type="hidden" name="account[return_to]" value={returnTo} />
         <div class="form-field"><label class="form-field__label" for="account_name">Account name</label>
           <input id="account_name" class="form-field__input" name="account[name]" placeholder="Enter account name" value={account?.name} required /></div>
-        <div class="form-field"><label class="form-field__label" for="account_balance">Current balance</label>
-          <div class="flex items-center gap-2">
-            <input id="account_balance" class="form-field__input" name="account[balance]" inputmode="decimal" value={balance ?? '0'} required />
-            {account ? <span>{account.currency}</span> : <select class="form-field__input max-w-48" aria-label="Currency" name="account[currency]">
-              {currencyOptions().map((option)=><option value={option.value} selected={option.value==='VND'}>{option.label}</option>)}
-            </select>}
-          </div>
-        </div>
+        <MoneyField name="account[balance]" currencyName="account[currency]" label="Current balance"
+          value={balance??'0'} currency={account?.currency??'VND'} required />
         {options && <div class="form-field"><label class="form-field__label" for="account_subtype">Subtype</label>
           <select id="account_subtype" class="form-field__input" name="account[subtype]"><option value="">(none)</option>
             {options.map(([value, name]) => <option value={value} selected={account?.subtype === value}>{name}</option>)}</select></div>}
@@ -64,6 +58,9 @@ export function AccountForm({ item, account, balance, returnTo }: {
           <div class="grid gap-2 sm:grid-cols-2 mt-2">{fields.map((field) => {
             const name = accountDetailName(field)
             const id = 'account_detail_' + field.key
+            const moneyField=(item.type==='loan'&&field.key==='initial_balance')||(item.type==='credit_card'&&field.key==='minimum_payment')
+            if(moneyField) return <MoneyField name={name} label={field.label} value={details[field.key]} currency="VND"
+              currencyName="account[accountable_attributes][currency]" required={item.type==='loan'} />
             return <div class="form-field"><label class="form-field__label" for={id}>{field.label}</label>
               {field.options ? <select class="form-field__input" name={name} id={id}><option value="">(none)</option>
                 {field.options.map(([value,label]) => <option value={value} selected={details[field.key] === value}>{label}</option>)}</select>

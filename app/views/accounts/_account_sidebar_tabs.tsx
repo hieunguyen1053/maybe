@@ -4,13 +4,13 @@ import { accountables } from '../../models/account/accountable'
 import type { AccountBalance } from '../../services/finance_compute'
 import { formatMoney, Money } from '../../../lib/money'
 
-export function AccountLogo({ name, color }: { name: string; color: string }) {
-  return <span class="flex items-center justify-center shrink-0 w-8 h-8 rounded-full bg-container-inset text-sm font-medium"
+export function AccountLogo({ name, color, size = 'md' }: { name: string; color: string; size?: 'sm' | 'md' }) {
+  return <span class={`flex items-center justify-center shrink-0 rounded-full bg-container-inset font-medium ${size === 'sm' ? 'w-6 h-6 text-xs' : 'w-8 h-8 text-sm'}`}
     style={`color: ${color}`}>{Array.from(name)[0]}</span>
 }
 
-export function AccountSidebarTabs({ accounts, path, mobile = false, tab = 'all' }: {
-  accounts: AccountBalance[]; path: string; mobile?: boolean; tab?: string
+export function AccountSidebarTabs({ accounts, currency, path, mobile = false, tab = 'all' }: {
+  accounts: AccountBalance[]; currency: string; path: string; mobile?: boolean; tab?: string
 }) {
   const options = [
     { id: 'asset', name: 'Assets', add: 'New asset' }, { id: 'liability', name: 'Debts', add: 'New debt' }, { id: 'all', name: 'All', add: 'New account' },
@@ -21,7 +21,7 @@ export function AccountSidebarTabs({ accounts, path, mobile = false, tab = 'all'
       content: <div class="space-y-2"><Buttonish icon="plus" variant="ghost" frame="modal" classes="w-full justify-start"
         href={`/accounts/new?step=method_select${option.id === 'all' ? '' : '&classification=' + option.id}`}>{option.add}</Buttonish>
         <div>{accountables.filter((kind) => option.id === 'all' || kind.classification === option.id).map((kind) => {
-          const group = accounts.filter((account) => account.active && account.type === kind.type)
+          const group = accounts.filter((account) => ['active','draft'].includes(account.status) && account.type === kind.type)
           if (!group.length) return null
           const open = group.some((account) => path === '/accounts/' + account.id)
           const total = group.reduce((sum, account) => sum.plus(account.converted ?? 0), new Money(0))
@@ -29,7 +29,7 @@ export function AccountSidebarTabs({ accounts, path, mobile = false, tab = 'all'
             <summary class="px-3 py-2 rounded-xl cursor-pointer flex items-center justify-between bg-surface">
               <div class="flex items-center gap-3"><span class="group-open:rotate-90"><Icon name="chevron-right" /></span><span class="text-sm text-primary font-medium">{kind.group}</span></div>
               <div class="ml-auto text-right grow">
-                <p class="text-sm font-medium text-primary">{formatMoney(total)}</p>
+                <p class="text-sm font-medium text-primary">{formatMoney(total, currency)}</p>
                 <TurboFrame id={`${kind.type}_sparkline`} source={`/accountable_sparklines/${kind.type}`} loading="lazy"><div class="h-4"></div></TurboFrame>
               </div>
             </summary>

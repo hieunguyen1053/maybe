@@ -1,9 +1,13 @@
 import type { Account, Category, Merchant, Tag, queryEntries } from '../../models/ledger'
 import { Buttonish, Icon, TurboFrame, type IconName } from '../../components/DS/buttonish'
-import { formatMoney, Money } from '../../../lib/money'
+import { formatMoney } from '../../../lib/money'
+import { TransactionRow } from './_table'
+import { entriesByDate, entryTotalsByCurrency } from '../../helpers/entries_helper'
+import { displayLongDate } from '../layouts/application'
+import { transactionPageParams, type TransactionPage } from '../../models/transaction/search_params'
+import { Pagination } from '../shared/_pagination'
 
 type Item = Awaited<ReturnType<typeof queryEntries>>['entries'][number]
-type FilterState = Record<string, string | string[]>
 const options = [
   { key: 'account', label: 'Account', icon: 'wallet' }, { key: 'date', label: 'Date', icon: 'calendar' },
   { key: 'type', label: 'Type', icon: 'arrow-up-down' }, { key: 'amount', label: 'Amount', icon: 'credit-card' },
@@ -14,7 +18,8 @@ const options = [
 type Choices = { accounts: Account[]; categories: Category[]; tags: Tag[]; merchants: Merchant[] }
 const list = (input: string | string[] | undefined) => Array.isArray(input) ? input : input ? [input] : []
 
-function Filters({ values, choices, perPage }: { values: FilterState; choices: Choices; perPage: number }) {
+function Filters({ state, choices, perPage }: { state: TransactionPage; choices: Choices; perPage: number }) {
+  const values = state.q
   const active = 'bg-surface text-primary'
   const inactive = 'text-secondary hover:bg-container-inset'
   function checks(key: string, records: { name: string; value: string }[]) {
@@ -41,14 +46,10 @@ function Filters({ values, choices, perPage }: { values: FilterState; choices: C
     </div>
   }
   function clearLink(target: string, changed: string) {
-    const query = new URLSearchParams({ per_page: String(perPage), filter_cleared: '1' })
-    for (const [key, value] of Object.entries(values)) {
-      for (const item of list(value)) {
-        if ((target === key && changed === item) || (target === 'amount' && key === 'amount_operator')) continue
-        query.append(`q[${key}]${Array.isArray(value) ? '[]' : ''}`, item)
-      }
-    }
-    return '/transactions?' + query.toString()
+    const query = transactionPageParams(state)
+    query.set('param_key', target)
+    query.set('param_value', changed)
+    return `/transactions/clear_filter?${query}`
   }
   return <>
     <form action="/transactions" method="get" id="transactions-search" data-controller="auto-submit-form">
@@ -81,27 +82,19 @@ function Filters({ values, choices, perPage }: { values: FilterState; choices: C
     </form>
     <ul id="transaction-search-filters" class="flex items-center flex-wrap gap-2 mb-4">
       {Object.entries(values).filter(([key]) => key !== 'amount_operator').flatMap(([key, value]) => list(value).map((item) => <li class="rounded-lg bg-container-inset px-2 py-1 text-xs flex items-center gap-2">
-        <span>{item}</span><Buttonish href={clearLink(key, item)} icon="x" variant="icon" label={`Remove ${item} filter`} /></li>))}
+        <span>{item}</span><form method="post" action={clearLink(key, item)} data-turbo-frame="_top">
+          <input type="hidden" name="_method" value="delete" />
+          <button type="submit" class="inline-flex cursor-pointer items-center" aria-label={`Remove ${item} filter`}><Icon name="x" size="sm" /></button>
+        </form></li>))}
     </ul>
   </>
 }
 
-export function TransactionsIndex({ items, choices, filters, pagination, totals, query }: {
-  items: Item[]; choices: Choices; filters: FilterState; totals: { income: string; expenses: string };
-  pagination: { page: number; per_page: number; total_pages: number; total_count: number }; query: string
+export function TransactionsIndex({ items, choices, state, pagination, totals }: {
+  items: Item[]; choices: Choices; state: TransactionPage; totals: Awaited<ReturnType<typeof queryEntries>>['totals'];
+  pagination: { page: number; per_page: number; total_pages: number; total_count: number }
 }) {
-  const byDate = new Map<string, Item[]>()
-  for (const item of items) {
-    const date = byDate.get(item.date)
-    if (date) date.push(item)
-    else byDate.set(item.date, [item])
-  }
-  const titleDate = (day: string) => new Intl.DateTimeFormat('en', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(day + 'T00:00:00Z'))
-  const pageUrl = (page: number) => {
-    const parameters = new URLSearchParams(query)
-    parameters.set('page', String(page))
-    return '/transactions?' + parameters.toString()
-  }
+  const byDate = entriesByDate(items)
   const menu = [['/rules/new?resource_type=transaction', 'New rule'], ['/rules', 'Edit rules'], ['/categories', 'Edit categories'],
     ['/tags', 'Edit tags'], ['/family_merchants', 'Edit merchants'], ['/imports', 'Edit imports']]
   return <div class="space-y-4 pb-20 flex flex-col">
@@ -117,13 +110,13 @@ export function TransactionsIndex({ items, choices, filters, pagination, totals,
       </div></div>
     </header>
     <div class="grid grid-cols-1 md:grid-cols-3 bg-container rounded-xl shadow-border-xs md:divide-x divide-y md:divide-y-0 divide-alpha-black-100 theme-dark:divide-alpha-white-200">
-      {([['total-transactions', 'Total transactions', pagination.total_count], ['total-income', 'Income', formatMoney(totals.income)],
-        ['total-expense', 'Expenses', formatMoney(totals.expenses)]] as const).map(([id, label, value]) =>
+      {([['total-transactions', 'Total transactions', pagination.total_count], ['total-income', 'Income', formatMoney(totals.income, totals.currency)],
+        ['total-expense', 'Expenses', formatMoney(totals.expenses, totals.currency)]] as const).map(([id, label, value]) =>
         <div class="p-4 space-y-2"><p class="text-sm text-secondary">{label}</p><p class="text-primary font-medium text-xl" id={id}>{value}</p></div>)}
     </div>
     <div id="transactions" data-controller="bulk-select" data-bulk-select-singular-label-value="transaction"
       data-bulk-select-plural-label-value="transactions" class="flex flex-col bg-container rounded-xl shadow-border-xs p-4">
-      <Filters choices={choices} values={filters} perPage={pagination.per_page} />
+      <Filters choices={choices} state={state} perPage={pagination.per_page} />
       <div id="entry-selection-bar" data-bulk-select-target="selectionBar" class="flex justify-center hidden">
         <div class="fixed bottom-30 md:bottom-6 z-10 flex items-center justify-between rounded-xl bg-gray-900 px-4 text-sm text-white md:w-[420px] w-[90%] py-1.5">
           <div class="flex items-center gap-2"><input type="checkbox" class="checkbox checkbox--dark" data-action="bulk-select#deselectAll" aria-label="Clear selection" />
@@ -142,28 +135,17 @@ export function TransactionsIndex({ items, choices, filters, pagination, totals,
           <div class="pl-0.5 col-span-8 flex items-center gap-4"><input type="checkbox" class="checkbox checkbox--light" aria-label="Select all"
             data-action="bulk-select#togglePageSelection" /><p>transaction</p></div><p class="col-span-2">category</p><p class="col-span-2 justify-self-end">amount</p>
         </div>
-        <div class="space-y-6">{[...byDate].map(([date, entries]) => <div data-bulk-select-target="group">
-          <div class="flex items-center justify-between py-2 text-sm text-secondary"><span class="flex gap-2"><input type="checkbox"
-            data-action="bulk-select#toggleGroupSelection" class="checkbox checkbox--light" aria-label={`Select ${titleDate(date)}`} />{titleDate(date)}</span>
-            <span>{formatMoney(entries.reduce((sum, e) => sum.plus(e.amount), new Money(0)), entries[0].currency)}</span></div>
-          <div class="rounded-xl bg-container shadow-border-xs divide-y divide-gray-100 theme-dark:divide-gray-700">{entries.map((entry) =>
-            <TurboFrame id={`entry_${entry.id}`}><TurboFrame id={`transaction_${entry.id}`}><div class="grid grid-cols-12 px-4 py-3 items-center text-sm gap-2">
-              <div class="col-span-7 md:col-span-8 flex items-center gap-3 min-w-0"><input type="checkbox" class="checkbox checkbox--light"
-                aria-label={`Select ${entry.name}`} value={entry.id} data-bulk-select-target="row" data-action="bulk-select#toggleRowSelection" data-id={entry.id} disabled={Boolean(entry.transfer_id)} />
-                <div class="min-w-0"><a href={entry.transfer_id ? '/transfers/' + entry.transfer_id : '/transactions/' + entry.id} data-turbo-frame="drawer"
-                  class="block truncate font-medium hover:underline">{entry.name}</a><span class="text-xs text-secondary">{entry.account_name}</span></div></div>
-              <div class="hidden md:block md:col-span-2 truncate text-secondary">{entry.category_name ?? (entry.transfer_id ? 'Transfer' : 'Uncategorized')}</div>
-              <div class={`col-span-5 md:col-span-2 text-right whitespace-nowrap font-medium tabular-nums ${entry.amount.startsWith('-') ? 'text-green-600' : ''}`}>
-                {entry.transfer_id ? '+/- ' + formatMoney(new Money(entry.amount).abs(), entry.currency) : formatMoney(new Money(entry.amount).neg(), entry.currency)}</div>
-            </div></TurboFrame></TurboFrame>)}</div>
+        <div class="space-y-6">{byDate.map(([date, entries]) => <div id={`entry-group-${date}`} class="rounded-xl bg-container-inset p-1" data-bulk-select-target="group">
+          <div class="flex items-center justify-between px-4 py-2 text-xs font-medium text-secondary">
+            <div class="flex items-center gap-4 pl-0.5"><input type="checkbox" id={`selection_entry_${date}`}
+              data-action="bulk-select#toggleGroupSelection" class="checkbox checkbox--light" aria-label={`Select ${displayLongDate(date)}`} />
+              <p class="space-x-1.5 uppercase"><span>{displayLongDate(date)}</span><span>·</span><span>{entries.length}</span></p></div>
+            <div id={`entry-group-${date}-totals`}>{entryTotalsByCurrency(entries)}</div></div>
+          <div class="rounded-xl bg-container shadow-border-xs divide-y divide-gray-100 theme-dark:divide-gray-700">{entries.map((entry) => <TransactionRow entry={entry} />)}</div>
         </div>)}</div>
       </div> : <div class="flex flex-col items-center justify-center py-16 gap-2"><p class="text-sm font-medium">No entries found</p>
         <p class="text-sm text-secondary">Try changing your filters or adding a transaction.</p></div>}
-      <div class="pt-4 flex items-center justify-end gap-2 text-sm">
-        {pagination.page > 1 && <Buttonish href={pageUrl(pagination.page - 1)} variant="outline">Previous</Buttonish>}
-        {pagination.total_pages > 1 && <span>{pagination.page} / {pagination.total_pages}</span>}
-        {pagination.page < pagination.total_pages && <Buttonish href={pageUrl(pagination.page + 1)} variant="outline">Next</Buttonish>}
-      </div>
+      <div class="pt-4"><Pagination info={pagination} path="/transactions" params={transactionPageParams(state)} /></div>
     </div>
   </div>
 }

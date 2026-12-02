@@ -43,9 +43,10 @@ export const sameOrigin: MiddlewareHandler<Environment> = async (c, next) => {
 export const signedIn: MiddlewareHandler<Environment> = async (c, next) => {
   const value = getCookie(c, cookieName)
   const sessionDigest = value ? await digest(value) : ''
-  const user = value && await first<User & { sidebar_tab: string | null }>(c.env.DB, `SELECT u.id, u.email, u.name,u.first_name,u.last_name,u.role, u.active, u.otp_secret,u.otp_required, u.theme, u.show_sidebar, u.default_period,
-    u.onboarded_at,u.goals,u.rule_prompts_disabled,u.rule_prompt_dismissed_at,json_extract(s.settings, '$.account_sidebar_tab') AS sidebar_tab
-    FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.digest = ? AND s.expires_at > ? AND u.active=1`, sessionDigest, now())
+  const user = value && await first<User & { sidebar_tab: string|null; ledger_revision:number }>(c.env.DB,`SELECT u.id,u.email,u.name,u.first_name,u.last_name,u.role,u.active,u.otp_secret,u.otp_required,u.theme,u.show_sidebar,u.default_period,
+    u.onboarded_at,u.goals,u.rule_prompts_disabled,u.rule_prompt_dismissed_at,json_extract(s.settings,'$.account_sidebar_tab') AS sidebar_tab,l.revision AS ledger_revision
+    FROM sessions s JOIN users u ON u.id=s.user_id JOIN family_preferences f ON f.id=1 AND f.family_id=u.family_id
+    CROSS JOIN ledger_revision l WHERE l.id=1 AND s.digest=? AND s.expires_at>? AND u.active=1`,sessionDigest,now())
   if (!user) {
     const url = new URL(c.req.url)
     const next = url.pathname === '/oauth/authorize' && c.req.method === 'GET' ? '?next=' + encodeURIComponent(url.pathname + url.search) : ''
@@ -53,6 +54,7 @@ export const signedIn: MiddlewareHandler<Environment> = async (c, next) => {
   }
   c.set('user', user)
   c.set('sessionDigest', sessionDigest)
+  c.set('ledgerRevision',user.ledger_revision)
   c.set('sidebarTab', user.sidebar_tab ?? 'asset')
   c.header('Cache-Control', 'no-store')
   if (!user.onboarded_at && !c.req.path.startsWith('/onboarding')) return c.redirect('/onboarding',303)
@@ -65,24 +67,30 @@ export const ownerOnly: MiddlewareHandler<Environment> = async (c, next) => {
 }
 
 export const apiAuth: MiddlewareHandler<Environment> = async (c, next) => {
-  const bearer = /^Bearer ([\w.-]{1,256})$/i.exec(c.req.header('authorization') ?? '')?.[1]
+  const authorization = c.req.header('authorization')
+  const bearer = /^Bearer ([\w.-]{1,256})$/i.exec(authorization ?? '')?.[1]
   const key = c.req.header('x-api-key')
   const db = c.env.DB
-  const value = bearer ?? key
-  if (!value || value.length > 256) return c.json({ error: 'unauthorized', message: 'Access token or API key is invalid, expired, or missing' }, 401)
+  const value = authorization ? bearer : key
+  const authenticationError = authorization
+    ? 'Access token is invalid, expired, or missing required scope' : 'Access token or API key is invalid, expired, or missing'
+  if (!value || value.length > 256) return c.json({error:'unauthorized',message:authenticationError},401)
 
-  type Credential = User & { scope: Scope; key_name?: string; key_created_at?: string; last_used_at?: string | null }
+  type Credential = User & { family_id:string;scope: Scope; key_name?: string; key_created_at?: string; last_used_at?: string | null }
   const hashed = await digest(value)
   const result = bearer
-    ? await first<Credential>(db, `SELECT u.id, u.email, u.name, u.role, u.active, u.otp_secret,u.otp_required, u.theme, u.show_sidebar, u.default_period,u.onboarded_at,u.goals,u.rule_prompts_disabled,u.rule_prompt_dismissed_at,t.scope FROM oauth_tokens t
-      JOIN users u ON u.id = t.user_id WHERE t.access_hash = ? AND t.expires_at > ? AND u.active=1`, hashed, now())
-    : await first<Credential>(db, `SELECT u.id, u.email, u.name, u.role, u.active, u.otp_secret,u.otp_required, u.theme, u.show_sidebar, u.default_period,u.onboarded_at,u.goals,u.rule_prompts_disabled,u.rule_prompt_dismissed_at,k.scope,
+    ? await first<Credential>(db, `SELECT u.id, u.email, u.name, u.role, u.active, u.otp_secret,u.otp_required, u.theme, u.show_sidebar, u.default_period,u.onboarded_at,u.goals,u.rule_prompts_disabled,u.rule_prompt_dismissed_at,u.family_id,t.scope FROM oauth_tokens t
+      JOIN users u ON u.id=t.user_id JOIN family_preferences f ON f.id=1 AND f.family_id=u.family_id
+      WHERE t.access_hash=? AND t.expires_at>? AND u.active=1`,hashed,now())
+    : await first<Credential>(db, `SELECT u.id, u.email, u.name, u.role, u.active, u.otp_secret,u.otp_required, u.theme, u.show_sidebar, u.default_period,u.onboarded_at,u.goals,u.rule_prompts_disabled,u.rule_prompt_dismissed_at,u.family_id,k.scope,
       k.name AS key_name, k.created_at AS key_created_at, k.last_used_at FROM api_keys k
-      JOIN users u ON u.id = k.user_id WHERE k.digest = ? AND k.revoked_at IS NULL AND u.active=1`, hashed)
-  if (!result) return c.json({ error: 'unauthorized', message: 'Access token or API key is invalid, expired, or missing' }, 401)
+      JOIN users u ON u.id=k.user_id JOIN family_preferences f ON f.id=1 AND f.family_id=u.family_id
+      WHERE k.digest=? AND k.revoked_at IS NULL AND u.active=1`,hashed)
+  if (!result) return c.json({error:'unauthorized',message:authenticationError},401)
 
   c.set('user', result)
   c.set('apiScope', result.scope)
+  c.set('apiFamilyId',result.family_id)
   c.set('apiKey', null)
   c.header('Cache-Control', 'no-store')
   if (result.key_name && result.key_created_at) {
@@ -94,7 +102,7 @@ export const apiAuth: MiddlewareHandler<Environment> = async (c, next) => {
     c.header('X-RateLimit-Reset', '0')
   }
   if (!['GET', 'HEAD'].includes(c.req.method) && result.scope !== 'read_write')
-    return c.json({ error: 'insufficient_scope', message: 'This action requires write access' }, 403)
+    return c.json({error:'insufficient_scope',message:"This action requires the 'write' scope"},403)
   return next()
 }
 

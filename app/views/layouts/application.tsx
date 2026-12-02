@@ -1,6 +1,7 @@
 import type { Child, FC } from 'hono/jsx'
 import type { Account } from '../../models/ledger'
 import { currencyData, currencyOptions, currencyStep, formatMoney, Money } from '../../../lib/money'
+import { Tooltip } from '../../components/DS/tooltip'
 import type { Actor } from '../../../config/worker_types'
 
 import { Buttonish, Icon, TurboFrame, type IconName } from '../../components/DS/buttonish'
@@ -93,12 +94,24 @@ export function Document({ title, theme = 'system', flash, frame, nonce, user, c
   </html>
 }
 
-export function Page({ title, user, path = '/', flash, accounts = [], householdCurrency = 'VND', sidebarTab, frame, nonce, cta, children }: {
+export function Page({ title, user, path = '/', flash, accounts = [], householdCurrency = 'VND', sidebarTab, ledgerRevision, frame, nonce, cta, rightPanel, children }: {
   title: string; user?: Actor; path?: string; flash?: string; accounts?: AccountBalance[]; sidebarTab?: string
-  householdCurrency?: string; frame?: 'modal' | 'drawer'; nonce?: string; cta?:RulePrompt; children?: Child
+  householdCurrency?: string; ledgerRevision?:number; frame?: 'modal' | 'drawer'; nonce?: string; cta?:RulePrompt; rightPanel?: Child; children?: Child
 }) {
+  const sync = ledgerRevision!==undefined && !frame && !path.startsWith('/onboarding')
+  const liveContent = sync && (path==='/' || path==='/accounts' || /^\/accounts\/[^/]+$/.test(path))
+  const main = <main class={`px-3 lg:px-10 py-4 w-full mx-auto max-w-5xl ${rightPanel ? 'min-w-0 md:overflow-y-auto' : 'grow overflow-y-auto'}`}
+    data-app-layout-target="content" data-ledger-updates-content={liveContent?'true':undefined}>
+    <div class="hidden lg:flex gap-2 items-center justify-between mb-6"><div class="flex items-center gap-2">
+      <Buttonish variant="icon" icon="panel-left" action="app-layout#toggleLeftSidebar" label="Toggle sidebar" />
+      <div class="py-2 flex items-center gap-2"><a href="/" class="text-sm text-gray-500 font-medium">Home</a><Icon name="chevron-right" size="sm" />
+        <span class="text-primary font-medium text-sm">{title}</span></div>
+    </div></div>
+    {children}
+  </main>
   return <Document title={title} theme={user?.theme} flash={flash} frame={frame} nonce={nonce} user={user} cta={cta}>
-    {user ? <div class="flex flex-col lg:flex-row h-full bg-surface" data-controller="app-layout"
+    {user ? <div class="flex flex-col lg:flex-row h-full bg-surface" data-controller={sync?'app-layout ledger-updates':'app-layout'}
+      data-ledger-updates-revision-value={sync?ledgerRevision:undefined}
       data-app-layout-expanded-sidebar-class="w-full" data-app-layout-collapsed-sidebar-class="w-0" data-app-layout-user-id-value={user.id}>
       <div class="hidden fixed inset-0 bg-surface z-20 h-full w-full pt-[calc(env(safe-area-inset-top)+0.75rem)] pr-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pl-3 overflow-y-auto transition-all duration-300"
         data-app-layout-target="mobileSidebar">
@@ -118,14 +131,9 @@ export function Page({ title, user, path = '/', flash, accounts = [], householdC
         data-app-layout-target="leftSidebar">
         <div class="h-full flex flex-col"><div class="overflow-y-auto grow"><AccountSidebarTabs accounts={accounts} currency={householdCurrency} path={path} tab={sidebarTab} /></div></div>
       </div>
-      <main class="grow overflow-y-auto px-3 lg:px-10 py-4 w-full mx-auto max-w-5xl" data-app-layout-target="content">
-        <div class="hidden lg:flex gap-2 items-center justify-between mb-6"><div class="flex items-center gap-2">
-          <Buttonish variant="icon" icon="panel-left" action="app-layout#toggleLeftSidebar" label="Toggle sidebar" />
-          <div class="py-2 flex items-center gap-2"><a href="/" class="text-sm text-gray-500 font-medium">Home</a><Icon name="chevron-right" size="sm" />
-            <span class="text-primary font-medium text-sm">{title}</span></div>
-        </div></div>
-        {children}
-      </main>
+      {rightPanel ? <div class="min-h-0 min-w-0 grow overflow-y-auto md:grid md:grid-cols-[minmax(0,1fr)_clamp(14rem,25vw,22rem)] md:grid-rows-[minmax(0,1fr)] md:overflow-hidden">
+        {main}{rightPanel}
+      </div> : main}
       <nav class="lg:hidden bg-surface shrink-0 z-10 pb-[env(safe-area-inset-bottom)] border-t border-tertiary flex justify-around">
         {nav.map((item) => <NavItem {...item} active={activeRoute(path, item.href)} />)}
       </nav>
@@ -152,9 +160,9 @@ export function Field({ id, label, name, type = 'text', ...props }: FieldProps) 
   return <label class="grid gap-1.5"><span class="text-sm font-medium">{label}</span><input id={id ?? name.replace(/[^a-zA-Z0-9_-]/g,'_')} name={name} type={type} {...props} /></label>
 }
 
-export function MoneyField({ name, currencyName='currency', label, value, currency='VND', required, disabled,
+export function MoneyField({ name, currencyName='currency', label, labelTooltip, value, currency='VND', required, disabled,
   disableCurrency, min=-99999999999999, max=99999999999999, autoSubmit, containerClass='', inputClass='', ariaLabel }: {
-  name:string; currencyName?:string; label?:string; value?:string|number; currency?:string; required?:boolean; disabled?:boolean
+  name:string; currencyName?:string; label?:string; labelTooltip?:string; value?:string|number; currency?:string; required?:boolean; disabled?:boolean
   disableCurrency?:boolean; min?:number|string; max?:number|string|null; autoSubmit?:boolean
   containerClass?:string; inputClass?:string; ariaLabel?:string
 }) {
@@ -162,8 +170,9 @@ export function MoneyField({ name, currencyName='currency', label, value, curren
   const inputValue=value===undefined||value===null||value===''?'':new Money(String(value)).toFixed(code.default_precision)
   const autoTarget=autoSubmit?'auto':undefined
   const id=name.replace(/[^a-zA-Z0-9_-]/g,'_')
+  const fieldLabel = label && <label class="form-field__label" for={id}>{label}{required&&<span class="text-red-500 ml-0.5">*</span>}</label>
   return <div class={'form-field '+containerClass} data-controller="money-field">
-    {label&&<label class="form-field__label" for={id}>{label}{required&&<span class="text-red-500 ml-0.5">*</span>}</label>}
+    {labelTooltip ? <div class="flex items-center justify-between">{fieldLabel}<Tooltip text={labelTooltip} /></div> : fieldLabel}
     <div class="form-field__body"><div class="flex items-center gap-1">
       <div class="flex grow items-center gap-1"><span class="text-subdued text-sm" data-money-field-target="symbol">{code.symbol}</span>
         <input class={'form-field__input '+inputClass} id={id} name={name} type="number" value={inputValue} min={min} max={max??undefined} step={currencyStep(currency)}

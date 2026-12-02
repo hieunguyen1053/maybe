@@ -1,19 +1,22 @@
 import { Hono, type Context } from 'hono'
-import { Buttonish, Dialog, TurboFrame } from '../components/DS/buttonish'
-import { autoMatchTransfer, matchTransfer, transferCandidates } from '../models/transfer/matcher'
-import { allAccounts, getAccount, getEntry, insertEntry } from '../models/ledger'
+import { Dialog, TurboFrame } from '../components/DS/buttonish'
+import { autoMatchTransfer } from '../models/transfer/matcher'
+import { getEntry } from '../models/ledger'
 import { TransactionsIndex } from '../views/transactions/index'
+import { TransactionCalendarDayPanel } from '../views/transactions/_calendar'
 import { NewTransaction } from '../views/transactions/new'
-import { familyToday, familyTimeZone, first, InputError, minimumEntryDate, sql, touchLedger } from '../models/application_record'
-import { backPath, form, redirect, render } from './application_controller'
-import { assignedMerchants, bulkTransactions, choices, deleteEntry, queryEntries, saveTransaction, transactionDetail, type Merchant, type Tag } from '../models/ledger'
+import { familyToday, familyTimeZone, first, InputError, minimumEntryDate, sql } from '../models/application_record'
+import { backPath, form, redirect, render, type AppContext } from './application_controller'
+import { assignedMerchants, bulkTransactions, changeTransactionAccount, choices, deleteEntry, queryEntries, saveTransaction,
+  transactionAccountChoices, transactionAccountEntry, transactionDetail, type Merchant, type Tag } from '../models/ledger'
 import type { Environment } from '../../config/worker_types'
-import { accountOptions, Field, flowMoney, Heading, Panel, PostButton, Select, itemOptions } from '../views/layouts/application'
-import { TransactionShow } from '../views/transactions/show'
+import { flowMoney, Panel } from '../views/layouts/application'
+import { TransactionAccountModal, TransactionShow } from '../views/transactions/show'
 import { entryUrl } from '../views/transactions/_table'
-import { Money } from '../../lib/money'
 import { hasCategoryRule } from '../models/rule'
+import { transactionCalendar } from '../models/transaction/calendar'
 import { transactionPageFromParams, transactionPageParams, type TransactionPage } from '../models/transaction/search_params'
+import { redirectToTransactionCalendar } from './transactions/calendar_navigation'
 
 export const transactionRoutes = new Hono<Environment>()
 
@@ -47,21 +50,23 @@ transactionRoutes.get('/transactions', async (c) => {
     }
   }
   const page = transactionPageFromParams(params)
-  await storeTransactionPage(c, page)
+  const calendar = page.calendar ? transactionCalendar(page.calendar, await familyToday(c.env.DB)) : undefined
+  if (calendar) page.calendar = { month: calendar.month, day: calendar.day }
+  else await storeTransactionPage(c, page)
   const query: Record<string, string> = {}
   if (page.page) query.page = String(Number.parseInt(page.page, 10))
-  if (page.per_page) query.per_page = String(Number.parseInt(page.per_page, 10))
+  if (!calendar && page.per_page) query.per_page = String(Number.parseInt(page.per_page, 10))
   const arrays: Record<string, string[]> = {}
   for (const [key, value] of Object.entries(page.q)) {
     if (Array.isArray(value)) arrays[key] = value
     else query[key] = value
   }
   const [results, options, merchants] = await Promise.all([
-    queryEntries(c.env.DB, query, arrays, false, { web:true, defaultPerPage:20, lastPageOnOverflow:true }),
+    queryEntries(c.env.DB, query, arrays, false, { web:true, defaultPerPage:20, lastPageOnOverflow:true, calendar }),
     choices(c.env.DB), assignedMerchants(c.env.DB),
   ])
-  return render(c, 'Transactions', <TransactionsIndex items={results.entries} choices={{ ...options, merchants }} state={page}
-    totals={results.totals} pagination={results.pagination} />)
+  const rightPanel = calendar && <TransactionCalendarDayPanel day={calendar.day} state={page} results={results} />
+  return render(c, 'Transactions', <TransactionsIndex results={results} choices={{ ...options, merchants }} state={page} calendar={calendar} />, 200, { rightPanel })
 })
 transactionRoutes.get('/transactions/new', async (c) => {
   const [options,todayDate,timeZone,family] = await Promise.all([
@@ -113,40 +118,6 @@ transactionRoutes.post('/transactions/bulk', async (c) => {
   await bulkTransactions(c.env.DB, await form(c))
   return redirect(c, '/transactions', 'Transaction updated')
 })
-transactionRoutes.get('/transactions/bulk_update/new', async (c) => {
-  const [options,todayDate] = await Promise.all([choices(c.env.DB),familyToday(c.env.DB)])
-  return c.html(<TurboFrame id="bulk_transaction_edit_drawer"><dialog data-controller="DS--dialog" data-DS--dialog-auto-open-value="true"
-    class="h-full w-full bg-transparent backdrop:bg-overlay"><div class="flex justify-end h-full">
-    <div class="w-full lg:w-[550px] h-full p-4 bg-container rounded-xl" data-DS--dialog-target="content">
-      <div data-bulk-select-target="bulkEditDrawerHeader"><h2 class="text-lg font-medium">Edit transactions</h2></div>
-      <form action="/transactions/bulk_update" method="post" data-turbo-frame="_top" class="space-y-4 mt-4">
-        <Field label="Date" name="bulk_update[date]" type="date" max={todayDate} />
-        <Select label="Category" name="bulk_update[category_id]" options={itemOptions(options.categories)} placeholder="Select a category" />
-        <Select label="Merchant" name="bulk_update[merchant_id]" options={itemOptions(options.merchants)} placeholder="Select a merchant" />
-        <label class="grid gap-1.5"><span class="text-sm font-medium">Tags</span>
-          <select class="form-field__input h-40" name="bulk_update[tag_ids][]" multiple>
-            <option value="">(none)</option>{options.tags.map((tag)=><option value={tag.id}>{tag.name}</option>)}
-          </select>
-        </label>
-        <label class="grid gap-1.5"><span class="text-sm font-medium">Notes</span>
-          <textarea class="form-field__input" name="bulk_update[notes]" rows={5} placeholder="Enter a note to apply to selected transactions" />
-        </label>
-        <button type="button" class="button" data-bulk-select-scope-param="bulk_update" data-action="bulk-select#submitBulkRequest">Save</button>
-      </form>
-    </div></div></dialog></TurboFrame>)
-})
-transactionRoutes.post('/transactions/bulk_update', async (c) => {
-  const data = await form(c)
-  await bulkTransactions(c.env.DB, {
-    ids:data['bulk_update[entry_ids][]'],action:'update',date:data['bulk_update[date]'],notes:data['bulk_update[notes]'],
-    category_id:data['bulk_update[category_id]'],merchant_id:data['bulk_update[merchant_id]'],tag_ids:data['bulk_update[tag_ids][]'],
-  })
-  return redirect(c, '/transactions', 'Transactions updated')
-})
-transactionRoutes.post('/transactions/bulk_deletion', async (c) => {
-  const count=await bulkTransactions(c.env.DB,{ids:(await form(c))['bulk_delete[entry_ids][]'],action:'delete'})
-  return redirect(c,backPath(c,'/transactions'),`${count} transaction${count===1?'':'s'} deleted`)
-})
 transactionRoutes.on(['DELETE', 'POST'], '/transactions/clear_filter', async (c) => {
   if (c.req.method === 'POST' && (await form(c))._method !== 'delete') return c.notFound()
   const params = new URL(c.req.url).searchParams
@@ -160,56 +131,11 @@ transactionRoutes.on(['DELETE', 'POST'], '/transactions/clear_filter', async (c)
     else delete page.q[key]
   }
   if (!page.q.amount) delete page.q.amount_operator
-  await storeTransactionPage(c, page)
+  if (page.calendar) delete page.page
+  else await storeTransactionPage(c, page)
   const target = transactionPageParams(page)
   if (!Object.keys(page.q).length) target.set('filter_cleared', '1')
   return redirect(c, `/transactions?${target}`)
-})
-transactionRoutes.get('/transactions/:id/transfer_match/new', async (c) => {
-  const entry = await getEntry(c.env.DB, c.req.param('id'))
-  const [candidates,accounts] = await Promise.all([transferCandidates(c.env.DB, entry,true),allAccounts(c.env.DB)])
-  const targets=accounts.filter((account)=>account.id!==entry.account_id)
-  return render(c, 'Match transfer', <Dialog title="Match transfer" variant="drawer">
-    <div class="space-y-5">
-      {candidates.length ? <section><h3 class="text-sm font-medium mb-2">Match an existing transaction</h3><ul class="space-y-3">{candidates.map((other) => <li><form method="post" action={`/transactions/${entry.id}/transfer_match`} data-turbo-frame="_top">
-        <input type="hidden" name="transfer_match[method]" value="existing" /><input type="hidden" name="transfer_match[matched_entry_id]" value={other.id} />
-        <div class="flex items-center justify-between gap-3"><div><p>{other.name}</p><p class="text-sm text-secondary">{other.account_name} · {other.date}</p></div>
-          <Buttonish type="submit">Match</Buttonish></div>
-      </form></li>)}</ul></section> : <p class="text-sm text-secondary">No matching transactions found in your other accounts.</p>}
-      {targets.length>0 && <section><h3 class="text-sm font-medium mb-2">Create a new transfer</h3>
-        <form method="post" action={`/transactions/${entry.id}/transfer_match`} data-turbo-frame="_top" class="space-y-3">
-          <input type="hidden" name="transfer_match[method]" value="new" />
-          <Select name="transfer_match[target_account_id]" label="Other account" options={accountOptions(targets)} required />
-          <Buttonish type="submit">Create transfer</Buttonish>
-        </form>
-      </section>}
-    </div>
-  </Dialog>, 200, { frame: 'drawer' })
-})
-transactionRoutes.post('/transactions/:id/transfer_match', async (c) => {
-  const data = await form(c)
-  const sourceId=c.req.param('id')
-  if(data['transfer_match[method]']==='new') {
-    const source=await getEntry(c.env.DB,sourceId)
-    if(source.kind!=='transaction') throw new InputError('Only transactions can be matched as transfers.',409)
-    const target=await getAccount(c.env.DB,data['transfer_match[target_account_id]'])
-    if(target.id===source.account_id) throw new InputError('Select a different account.')
-    const sourceAccount=await getAccount(c.env.DB,source.account_id)
-    const counterpartId=crypto.randomUUID()
-    await c.env.DB.batch([
-      insertEntry(c.env.DB,counterpartId,{accountId:target.id,date:source.date,name:'Transfer to '+(source.amount.startsWith('-')?sourceAccount.name:target.name),
-        amount:new Money(source.amount).negated().toFixed(),currency:source.currency}),
-      touchLedger(c.env.DB),
-    ])
-    try { await matchTransfer(c.env.DB,sourceId,counterpartId) }
-    catch(error) {
-      await c.env.DB.batch([sql(c.env.DB,'DELETE FROM entries WHERE id=?',counterpartId),touchLedger(c.env.DB)])
-      throw error
-    }
-  } else {
-    await matchTransfer(c.env.DB,sourceId,String(data['transfer_match[matched_entry_id]'] ?? ''))
-  }
-  return redirect(c, '/transactions', 'Transfer matched')
 })
 transactionRoutes.on(['PATCH','PUT','POST'],'/transactions/:id/category',async(c)=>{
   const id=c.req.param('id')
@@ -227,8 +153,45 @@ transactionRoutes.on(['PATCH','PUT','POST'],'/transactions/:id/category',async(c
   },id)
   const prompt=await categoryRulePrompt(c,saved,previous.category_id,typeof category==='string'&&category?category:null)
   if(prompt) return prompt
-  return redirect(c,`/transactions/${id}`,'Category updated')
+  return redirectToTransactionCalendar(c, 'Category updated') ?? redirect(c,`/transactions/${id}`,'Category updated')
 })
+
+async function showAccountChange(c: AppContext, id: string, error?: InputError) {
+  const db = c.env.DB
+  const entry = await transactionAccountEntry(db, id)
+  const linked = entry.kind !== 'transaction' || entry.transfer_id !== null
+  const accounts = linked ? [] : await transactionAccountChoices(db, entry)
+  const modal = <TransactionAccountModal entry={entry} accounts={accounts}
+    error={linked ? 'Remove the transfer before changing its account.' : error?.message} />
+  const status = linked || error?.status === 409 ? 409 : error ? 422 : 200
+  const stream = 'text/vnd.turbo-stream.html'
+  if (error && c.req.header('Turbo-Frame') !== 'modal' && c.req.header('Accept')?.includes(stream)) {
+    return c.html(<turbo-stream action="replace" target="modal"><template>{modal}</template></turbo-stream>, status,
+      { 'Content-Type': `${stream}; charset=UTF-8`, Vary: 'Accept, Turbo-Frame' })
+  }
+  return render(c, 'Change account', modal, status, { frame: 'modal' })
+}
+
+transactionRoutes.get('/transactions/:id/account/edit', (c) => showAccountChange(c, c.req.param('id')))
+transactionRoutes.post('/transactions/:id/account', async (c) => {
+  const db = c.env.DB
+  const id = c.req.param('id')
+  const data = await form(c)
+  const entry = await transactionAccountEntry(db, id)
+  try {
+    const account = await changeTransactionAccount(db, entry, data.current_account_id, data.account_id)
+    const fallback = `/accounts/${account.id}`
+    const previous = backPath(c, fallback)
+    const path = previous.split('?')[0]
+    const destination = path === '/transactions' || path === `/transactions/${id}` || /^\/accounts\/[^/]+$/.test(path)
+      ? previous : fallback
+    return redirect(c, destination, `Transaction moved to ${account.name}`)
+  } catch (error) {
+    if (!(error instanceof InputError) || ![409, 422].includes(error.status) || c.req.header('Accept')?.includes('application/json')) throw error
+    return showAccountChange(c, id, error)
+  }
+})
+
 transactionRoutes.get('/transactions/:id', async (c) => {
   const [data, options, todayDate] = await Promise.all([transactionDetail(c.env.DB, c.req.param('id')), choices(c.env.DB),familyToday(c.env.DB)])
   if (data.transfer_id || data.kind !== 'transaction') return redirect(c, entryUrl(data))
@@ -247,7 +210,7 @@ transactionRoutes.on(['PUT','PATCH','POST'], '/transactions/:id', async (c) => {
   const data = await form(c)
   if (data._method === 'delete') {
     await deleteEntry(c.env.DB, c.req.param('id'))
-    return redirect(c, '/transactions', 'Transaction deleted')
+    return redirectToTransactionCalendar(c, 'Transaction deleted') ?? redirect(c, '/transactions', 'Transaction deleted')
   }
   const previous=await getEntry(c.env.DB,c.req.param('id'))
   const normalized:Record<string,string|string[]|undefined>={...data,
@@ -260,14 +223,15 @@ transactionRoutes.on(['PUT','PATCH','POST'], '/transactions/:id', async (c) => {
   await autoMatchTransfer(c.env.DB,id)
   const prompt=await categoryRulePrompt(c,id,previous.category_id,nextCategory)
   if(prompt) return prompt
-  return redirect(c, backPath(c, `/accounts/${previous.account_id}`), 'Transaction updated')
+  return redirectToTransactionCalendar(c, 'Transaction updated')
+    ?? redirect(c, backPath(c, `/accounts/${previous.account_id}`), 'Transaction updated')
 })
 transactionRoutes.delete('/transactions/:id', async (c) => {
   await deleteEntry(c.env.DB, c.req.param('id'))
-  return redirect(c, '/transactions', 'Transaction deleted')
+  return redirectToTransactionCalendar(c, 'Transaction deleted') ?? redirect(c, '/transactions', 'Transaction deleted')
 })
 transactionRoutes.post('/transactions/:id/delete', async (c) => {
   await deleteEntry(c.env.DB, c.req.param('id'))
-  return redirect(c, '/transactions')
+  return redirectToTransactionCalendar(c) ?? redirect(c, '/transactions')
 })
 

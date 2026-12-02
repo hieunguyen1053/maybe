@@ -209,11 +209,11 @@ export async function buildFamilyArchive(db:D1Database,created:string,balances:R
       type:'Valuation',data:{id:row.valuation_id??row.id,entry_id:row.id,account_id:row.account_id,date:row.date,amount:railsDecimalString(row.amount,'Valuation amount'),currency:row.currency,
         name:row.name,created_at:row.created_at,updated_at:row.updated_at},
     }))
-  await add(`SELECT b.id,b.family_id,b.start_date,b.end_date,b.budgeted_spending,b.expected_income,b.initialized,b.currency,b.created_at,b.updated_at
+  await add(`SELECT b.id,b.family_id,b.start_date,b.end_date,b.budgeted_spending,b.expected_income,b.currency,b.created_at,b.updated_at
     FROM budgets b WHERE b.family_id=(SELECT family_id FROM family_preferences WHERE id=1) AND b.id>? ORDER BY b.id LIMIT 250`,(row)=>({
       type:'Budget',data:{id:row.id,family_id:row.family_id,start_date:row.start_date,end_date:row.end_date,
-        budgeted_spending:row.initialized ? railsDecimalString(row.budgeted_spending,'Budget spending') : null,
-        expected_income:row.initialized ? railsDecimalString(row.expected_income,'Budget income') : null,
+        budgeted_spending:row.budgeted_spending===null ? null : railsDecimalString(row.budgeted_spending,'Budget spending'),
+        expected_income:row.expected_income===null ? null : railsDecimalString(row.expected_income,'Budget income'),
         currency:row.currency,created_at:row.created_at,updated_at:row.updated_at},
     }))
   await add(`SELECT bc.id,bc.id AS cursor_id,b.id AS budget_id,bc.category_id,bc.amount,bc.currency,bc.created_at,bc.updated_at

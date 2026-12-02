@@ -54,8 +54,8 @@ export function BudgetCategoryShow({
               {new Intl.DateTimeFormat('en',{month:'short',day:'2-digit',timeZone:'UTC'}).format(new Date(entry.date+'T00:00:00Z'))}</p>
               <a href={`/transactions/${entry.id}`} class="text-primary hover:underline" data-turbo-frame="_top">{entry.name}</a></div>
               <p class="font-medium">{formatMoney(entry.amount,entry.currency)}</p></div>
-          </li>)}</ul> : <p class="text-sm text-secondary">No transactions in this category for this month.</p>}
-          <Buttonish href={transactionsUrl} variant="outline" classes="w-full justify-center">View all category transactions</Buttonish>
+          </li>)}</ul> : <p class="text-sm text-secondary">No transactions found for this budget period.</p>}
+          {recent.length>0 && <Buttonish href={transactionsUrl} frame="_top" variant="outline" classes="w-full justify-center">View all category transactions</Buttonish>}
         </div>
       </section>
     </div>

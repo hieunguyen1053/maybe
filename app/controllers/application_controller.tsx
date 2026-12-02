@@ -7,7 +7,7 @@ import { Page } from '../views/layouts/application'
 
 export type AppContext = Context<Environment>
 
-export async function render(c: AppContext, title: string, content: Child, status: 200 | 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503 = 200, options: { frame?: 'modal' | 'drawer'; sidebar?: boolean } = {}) {
+export async function render(c: AppContext, title: string, content: Child, status: 200 | 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503 = 200, options: { frame?: 'modal' | 'drawer'; sidebar?: boolean; rightPanel?: Child } = {}) {
   c.header('Cache-Control', 'no-store')
   const user = c.get('user')
   const flash = c.req.query('notice')
@@ -18,7 +18,7 @@ export async function render(c: AppContext, title: string, content: Child, statu
   const sidebar = user && status < 500 && options.sidebar !== false ? await c.env.COMPUTE.getByName('report').report() : undefined
   return c.html(<>{raw('<!doctype html>')}<Page title={title} user={user} path={c.req.path} frame={options.frame}
     flash={flash?.slice(0, 180)} nonce={c.get('secureHeadersNonce')} accounts={sidebar?.accounts} householdCurrency={sidebar?.currency}
-    sidebarTab={c.get('sidebarTab')} cta={cta}>{content}</Page></>, status)
+    sidebarTab={c.get('sidebarTab')} ledgerRevision={c.get('ledgerRevision')} cta={cta} rightPanel={options.rightPanel}>{content}</Page></>, status)
 }
 
 export function redirect(c: AppContext, path: string, message?: string) {
@@ -31,6 +31,10 @@ export function noticePath(path: string, message?: string) {
   const params = new URLSearchParams(search)
   params.set('notice', message)
   return `${pathname}?${params}`
+}
+
+export function returnPath(value: unknown) {
+  return typeof value === 'string' && /^\/(?!\/)[^\\\r\n]*$/.test(value) ? value : undefined
 }
 
 export function backPath(c: AppContext, fallback: string) {

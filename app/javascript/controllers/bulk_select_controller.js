@@ -5,6 +5,7 @@ export default class extends Controller {
   static targets = [
     "row",
     "group",
+    "page",
     "selectionBar",
     "selectionBarText",
     "bulkEditDrawerHeader",
@@ -26,19 +27,21 @@ export default class extends Controller {
   }
 
   bulkEditDrawerHeaderTargetConnected(element) {
-    const headingTextEl = element.querySelector("h2");
+    const headingTextEl = element.querySelector("h2") ?? element;
     headingTextEl.innerText = `Edit ${
       this.selectedIdsValue.length
     } ${this._pluralizedResourceName()}`;
   }
 
   submitBulkRequest(e) {
-    const form = e.target.closest("form");
+    const form = e.currentTarget.closest("form");
     const scope = e.params.scope;
+    const ids = this._visibleSelection();
+    if (!form || !ids.length) return;
     this._addHiddenFormInputsForSelectedIds(
       form,
       `${scope}[entry_ids][]`,
-      this.selectedIdsValue,
+      ids,
     );
     form.requestSubmit();
   }
@@ -53,14 +56,16 @@ export default class extends Controller {
 
   toggleGroupSelection(e) {
     const group = this.groupTargets.find((group) => group.contains(e.target));
-
+    if (!group) return;
+    const ids = new Set(this.selectedIdsValue);
     this._rowsForGroup(group).forEach((row) => {
       if (e.target.checked) {
-        this._addToSelection(row.dataset.id);
+        ids.add(row.dataset.id);
       } else {
-        this._removeFromSelection(row.dataset.id);
+        ids.delete(row.dataset.id);
       }
     });
+    this.selectedIdsValue = [...ids];
   }
 
   toggleRowSelection(e) {
@@ -73,13 +78,27 @@ export default class extends Controller {
 
   deselectAll() {
     this.selectedIdsValue = [];
-    this.element.querySelectorAll('input[type="checkbox"]').forEach((el) => {
-      el.checked = false;
-    });
   }
 
   selectedIdsValueChanged() {
     this._updateView();
+  }
+
+  rowTargetConnected() {
+    this._scheduleRowUpdate();
+  }
+
+  rowTargetDisconnected() {
+    this._scheduleRowUpdate();
+  }
+
+  _scheduleRowUpdate() {
+    if (this.rowUpdateQueued) return;
+    this.rowUpdateQueued = true;
+    queueMicrotask(() => {
+      this.rowUpdateQueued = false;
+      if (this.element.isConnected) this._updateView();
+    });
   }
 
   _addHiddenFormInputsForSelectedIds(form, paramName, transactionIds) {
@@ -123,10 +142,22 @@ export default class extends Controller {
       .map((t) => t.dataset.id);
   }
 
+  _visibleSelection() {
+    const available = new Set(this.rowTargets.filter((row) => !row.disabled).map((row) => row.dataset.id));
+    return this.selectedIdsValue.filter((id) => available.has(id));
+  }
+
   _updateView = () => {
+    const selected = this._visibleSelection();
+    if (selected.length !== this.selectedIdsValue.length) this.selectedIdsValue = selected;
     this._updateSelectionBar();
-    this._updateGroups();
-    this._updateRows();
+    const selectedIds = new Set(selected);
+    const rows = this.rowTargets;
+    this._updateGroups(selectedIds);
+    const eligible = rows.filter((row) => !row.disabled);
+    this.pageTargets.forEach((checkbox) => this._updateCheckbox(checkbox, eligible, selectedIds));
+    rows.forEach((row) => { row.checked = !row.disabled && selectedIds.has(row.dataset.id); });
+    if (this.hasBulkEditDrawerHeaderTarget) this.bulkEditDrawerHeaderTargetConnected(this.bulkEditDrawerHeaderTarget);
   };
 
   _updateSelectionBar() {
@@ -145,21 +176,16 @@ export default class extends Controller {
     return this.pluralLabelValue;
   }
 
-  _updateGroups() {
+  _updateGroups(selectedIds) {
     this.groupTargets.forEach((group) => {
-      const rows = this.rowTargets.filter(
-        (row) => group.contains(row) && !row.disabled,
-      );
-      const groupSelected =
-        rows.length > 0 &&
-        rows.every((row) => this.selectedIdsValue.includes(row.dataset.id));
-      group.querySelector("input[type='checkbox']").checked = groupSelected;
+      const checkbox = group.querySelector('input[data-action~="bulk-select#toggleGroupSelection"]');
+      if (checkbox) this._updateCheckbox(checkbox, this._rowsForGroup(group), selectedIds);
     });
   }
 
-  _updateRows() {
-    this.rowTargets.forEach((row) => {
-      row.checked = this.selectedIdsValue.includes(row.dataset.id);
-    });
+  _updateCheckbox(checkbox, rows, selectedIds) {
+    const count = rows.filter((row) => selectedIds.has(row.dataset.id)).length;
+    checkbox.checked = count > 0 && count === rows.length;
+    checkbox.indeterminate = count > 0 && count < rows.length;
   }
 }

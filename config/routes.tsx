@@ -9,13 +9,34 @@ import { familyExportRoutes } from '../app/controllers/family_exports_controller
 import { holdingRoutes } from '../app/controllers/holdings_controller'
 import { onboardingRoutes } from '../app/controllers/onboardings_controller'
 import { importWorkflow } from '../app/controllers/import/workflow'
+import { importUploadRoutes } from '../app/controllers/import/uploads_controller'
+import { importConfigurationRoutes } from '../app/controllers/import/configurations_controller'
+import { importCleanRoutes } from '../app/controllers/import/cleans_controller'
+import { importConfirmRoutes } from '../app/controllers/import/confirms_controller'
+import { importMappingRoutes } from '../app/controllers/import/mappings_controller'
+import { importRowRoutes } from '../app/controllers/import/rows_controller'
 import { importRoutes } from '../app/controllers/imports_controller'
 import { ruleRoutes } from '../app/controllers/rules_controller'
 import { first, InputError, optional, sql } from '../app/models/application_record'
 import { accountRoutes } from '../app/controllers/accounts_controller'
+import { ledgerUpdateRoutes, publishLedgerUpdate } from '../app/controllers/ledger_updates_controller'
+import { accountableSparklineRoutes } from '../app/controllers/accountable_sparklines_controller'
+import { depositoryRoutes } from '../app/controllers/depositories_controller'
+import { investmentRoutes } from '../app/controllers/investments_controller'
+import { cryptoRoutes } from '../app/controllers/cryptos_controller'
+import { otherAssetRoutes } from '../app/controllers/other_assets_controller'
+import { otherLiabilityRoutes } from '../app/controllers/other_liabilities_controller'
+import { loanRoutes } from '../app/controllers/loans_controller'
+import { creditCardRoutes } from '../app/controllers/credit_cards_controller'
+import { vehicleRoutes } from '../app/controllers/vehicles_controller'
+import { propertyRoutes } from '../app/controllers/properties_controller'
 import { transactionRoutes } from '../app/controllers/transactions_controller'
+import { bulkUpdateRoutes } from '../app/controllers/transactions/bulk_updates_controller'
+import { bulkDeletionRoutes } from '../app/controllers/transactions/bulk_deletions_controller'
+import { transferMatchRoutes } from '../app/controllers/transfer_matches_controller'
 import { transferRoutes } from '../app/controllers/transfers_controller'
 import { budgetRoutes } from '../app/controllers/budgets_controller'
+import { budgetCategoryRoutes } from '../app/controllers/budget_categories_controller'
 import { categoryRoutes } from '../app/controllers/categories_controller'
 import { securityRoutes } from '../app/controllers/securities_controller'
 import { tradeRoutes } from '../app/controllers/trades_controller'
@@ -40,6 +61,10 @@ app.use('*', secureHeaders({
     frameAncestors: ["'none'"], formAction: ["'self'"],
     imgSrc: ["'self'", 'https:', 'data:'], workerSrc: ["'self'", 'blob:'],
     scriptSrc: ["'self'"], styleSrc: ["'self'", NONCE], styleSrcAttr: ["'unsafe-inline'"],
+    connectSrc: ["'self'",(c)=>{
+      const url = new URL(c.req.url)
+      return `${url.protocol==='https:'?'wss:':'ws:'}//${url.host}`
+    }],
   },
   referrerPolicy: 'same-origin',
 }))
@@ -47,6 +72,12 @@ app.use('*', bodyLimit({
   maxSize: 400_000,
   onError: () => { throw new InputError('Request is too large.', 413) },
 }))
+app.use('*',async(c,next)=>{
+  await next()
+  if (!['GET','HEAD','OPTIONS'].includes(c.req.method) && c.get('user') && c.req.path!=='/mcp') {
+    c.executionCtx.waitUntil(publishLedgerUpdate(c.env))
+  }
+})
 
 app.get('/manifest', (c) => c.json({
   name: 'iFinance', short_name: 'iFinance',
@@ -171,9 +202,24 @@ app.route('/', pages)
 app.route('/', onboardingRoutes)
 app.route('/', currencies)
 app.route('/', accountRoutes)
+app.route('/', ledgerUpdateRoutes)
+app.route('/', accountableSparklineRoutes)
+app.route('/', depositoryRoutes)
+app.route('/', investmentRoutes)
+app.route('/', cryptoRoutes)
+app.route('/', otherAssetRoutes)
+app.route('/', otherLiabilityRoutes)
+app.route('/', loanRoutes)
+app.route('/', creditCardRoutes)
+app.route('/', vehicleRoutes)
+app.route('/', propertyRoutes)
+app.route('/', bulkUpdateRoutes)
+app.route('/', bulkDeletionRoutes)
 app.route('/', transactionRoutes)
+app.route('/', transferMatchRoutes)
 app.route('/', transferRoutes)
 app.route('/', budgetRoutes)
+app.route('/', budgetCategoryRoutes)
 app.route('/', categoryRoutes)
 app.route('/', securityRoutes)
 app.route('/', holdingRoutes)
@@ -181,6 +227,12 @@ app.route('/', tradeRoutes)
 app.route('/', valuationRoutes)
 app.route('/', familyExportRoutes)
 app.route('/', importWorkflow)
+app.route('/', importUploadRoutes)
+app.route('/', importConfigurationRoutes)
+app.route('/', importCleanRoutes)
+app.route('/', importConfirmRoutes)
+app.route('/', importMappingRoutes)
+app.route('/', importRowRoutes)
 app.route('/', importRoutes)
 app.route('/', ruleRoutes)
 app.route('/', settingsWeb)
@@ -224,6 +276,8 @@ export default {
     if (/\.[a-z0-9]{1,8}$/i.test(url.pathname)) return env.ASSETS.fetch(request)
     return app.fetch(request, env, ctx)
   },
-  queue: queueJobs,
+  async queue(batch,env,ctx) {
+    try { await queueJobs(batch,env) } finally { ctx.waitUntil(publishLedgerUpdate(env)) }
+  },
   scheduled: (_event, env, ctx) => ctx.waitUntil(scheduleJobs(env)),
 } satisfies ExportedHandler<Bindings, JobMessage>

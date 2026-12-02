@@ -1,9 +1,24 @@
-import { Buttonish } from '../../components/DS/buttonish'
+import { Buttonish, Dialog } from '../../components/DS/buttonish'
 import type { Account, Category, Entry, Merchant, Tag } from '../../models/ledger'
-import { Field, MoneyField, Select, accountOptions, itemOptions } from '../layouts/application'
+import { Field, MoneyField, Notice, Select, accountOptions, itemOptions } from '../layouts/application'
 
-export function TransactionShow({ entry, accounts, categories, tags, merchants, selectedTags, todayDate }: {
-  entry: Entry; accounts: Account[]; categories: Category[]; tags: Tag[]; merchants: Merchant[]
+export function TransactionAccountModal({ entry, accounts, error }: {
+  entry: Pick<Entry, 'id' | 'account_id' | 'currency'> & { account_name: string }
+  accounts: Account[]; error?: string
+}) {
+  return <Dialog title="Change account"><div class="space-y-4">
+    <p class="text-sm text-secondary">Current account · {entry.account_name}</p>
+    <Notice message={error} error />
+    {accounts.length ? <form method="post" action={`/transactions/${entry.id}/account`} data-turbo-frame="_top" class="space-y-4">
+      <input type="hidden" name="current_account_id" value={entry.account_id} />
+      <Select label="New account" name="account_id" options={accountOptions(accounts)} placeholder="Select an account" required />
+      <Buttonish type="submit">Save</Buttonish>
+    </form> : !error && <p class="text-sm text-secondary">No other active {entry.currency} accounts are available.</p>}
+  </div></Dialog>
+}
+
+export function TransactionShow({ entry, categories, tags, merchants, selectedTags, todayDate }: {
+  entry: Entry & { account_name: string }; categories: Category[]; tags: Tag[]; merchants: Merchant[]
   selectedTags: string[]; todayDate: string
 }) {
   const action=`/transactions/${entry.id}`
@@ -24,9 +39,12 @@ export function TransactionShow({ entry, accounts, categories, tags, merchants, 
       </form>
     </details>
     <details class="group"><summary class="px-3 py-2 bg-surface rounded-xl text-sm font-medium">Details</summary>
+      <div class="flex items-center justify-between gap-3 pt-3">
+        <div class="grid gap-1"><span class="text-sm font-medium">Account</span><span class="text-sm">{entry.account_name}</span></div>
+        <Buttonish href={`${action}/account/edit`} frame="modal" variant="outline">Change account</Buttonish>
+      </div>
       <form method="post" action={action} data-controller="auto-submit-form" class="grid gap-3 pt-3">
         <input type="hidden" name="_method" value="patch" />
-        <Select label="Account" name="account_id" options={accountOptions(accounts)} selected={entry.account_id} disabled />
         <Select label="Merchant" name="merchant_id" placeholder="(none)" options={itemOptions(merchants)} selected={entry.merchant_id}
           data-auto-submit-form-target="auto" />
         <input type="hidden" name="tag_ids_present" value="1" />
@@ -58,7 +76,7 @@ export function TransactionShow({ entry, accounts, categories, tags, merchants, 
         <div class="flex items-center justify-between gap-4 p-3"><div class="text-sm space-y-1">
           <h4 class="text-primary">Transfer or Debt Payment?</h4>
           <p class="text-secondary">Mark money movement between accounts.</p></div>
-          <Buttonish href={`${action}/transfer_match/new`} frame="drawer" variant="outline">Open matcher</Buttonish>
+          <Buttonish href={`${action}/transfer_match/new`} frame="modal" variant="outline" icon="arrow-right-left">Open matcher</Buttonish>
         </div>
         <form method="post" action={action} class="flex justify-end p-3"
           data-turbo-confirm={JSON.stringify({title:'Delete transaction?',body:'This action cannot be undone.',confirmText:'Delete transaction',variant:'destructive'})}>

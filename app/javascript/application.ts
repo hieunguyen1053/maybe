@@ -6,8 +6,12 @@ import AutoSubmitForm from './controllers/auto_submit_form_controller'
 import Category from './controllers/category_controller.js'
 import ColorAvatar from './controllers/color_avatar_controller.js'
 import MoneyField from './controllers/money_field_controller.js'
+import MobileCellInteraction from './controllers/mobile_cell_interaction_controller.js'
+import TransferMatch from './controllers/transfer_match_controller.js'
 import BulkSelect from './controllers/bulk_select_controller'
 import Hotkey from './controllers/hotkey_controller'
+import ListKeyboardNavigation from './controllers/list_keyboard_navigation_controller.js'
+import LedgerUpdates from './controllers/ledger_updates_controller'
 import Chart from './controllers/time_series_chart_controller'
 import Sankey from './controllers/sankey_chart_controller'
 import Donut from './controllers/donut_chart_controller'
@@ -27,19 +31,63 @@ Turbo.StreamActions.redirect = function () {
   const target = this.target
   if (target) Turbo.visit(target)
 }
+Turbo.StreamActions.update_budget_limit = function () {
+  const input = document.getElementById(this.target)
+  const max = this.getAttribute('data-max')
+  if (input instanceof HTMLInputElement && max!==null) input.max = max
+}
 
 class WorkerAppLayout extends AppLayout {
   static values = { userId: String }
 }
 
 app.register('app-layout', WorkerAppLayout)
+app.register('ledger-updates', LedgerUpdates)
 app.register('theme', Theme)
 app.register('auto-submit-form', AutoSubmitForm)
 app.register('category', Category)
 app.register('color-avatar', ColorAvatar)
 app.register('money-field', MoneyField)
+app.register('mobile-cell-interaction', MobileCellInteraction)
+app.register('transfer-match', TransferMatch)
+
+class ImportClean extends Controller {
+  static targets = ['status']
+  static values = { url:String }
+  declare statusTarget: HTMLElement & { reload(): unknown }
+  declare urlValue: string
+
+  refreshStatus(event: Event) {
+    if (!(event.target instanceof HTMLElement) || !event.target.hasAttribute('data-import-row-cell')) return
+    if (this.statusTarget.getAttribute('src') === this.urlValue) this.statusTarget.reload()
+    else this.statusTarget.setAttribute('src',this.urlValue)
+  }
+}
+
+app.register('import-clean', ImportClean)
+
+class AccountPage extends Controller {
+  static values = { id:String }
+  declare idValue: string
+
+  async refresh(event: CustomEvent<{success:boolean}>) {
+    const target = document.getElementById(this.idValue)
+    if (!event.detail.success || !target) return
+    const url = window.location.href
+    try {
+      const response = await fetch(url,{headers:{'Turbo-Frame':target.id},cache:'no-store'})
+      if (!response.ok || response.redirected) return
+      const html = await response.text()
+      if (!target.isConnected || window.location.href!==url) return
+      Turbo.renderStreamMessage(`<turbo-stream action="replace" target="${target.id}"><template>${html}</template></turbo-stream>`)
+    } catch { /* The valuation stream already applied the saved entry. */ }
+  }
+}
+
+app.register('account-page', AccountPage)
 app.register('bulk-select', BulkSelect)
 app.register('hotkey', Hotkey)
+app.register('list-keyboard-navigation', ListKeyboardNavigation)
 app.register('time-series-chart', Chart)
 app.register('sankey-chart', Sankey)
 app.register('donut-chart', Donut)
@@ -156,6 +204,79 @@ async function requestJson<T>(url: string, init: RequestInit = {}) {
   return result as T
 }
 
+class ImportConfiguration extends Controller<HTMLFormElement> {
+  static targets = ['strategy','signed','custom','column','inflow','status']
+  static values = { valuesUrl:String }
+  declare strategyTarget: HTMLSelectElement
+  declare signedTarget: HTMLFieldSetElement
+  declare customTarget: HTMLFieldSetElement
+  declare columnTarget: HTMLSelectElement
+  declare inflowTarget: HTMLSelectElement
+  declare statusTarget: HTMLElement
+  declare valuesUrlValue: string
+  private request?: AbortController
+  private loadedColumn?: string
+
+  connect() {
+    if (this.inflowTarget.options.length > 1) this.loadedColumn = this.columnTarget.value
+    this.strategyChanged()
+  }
+
+  disconnect() { this.request?.abort() }
+
+  strategyChanged() {
+    const custom = this.strategyTarget.value === 'custom_column'
+    this.customTarget.hidden = this.customTarget.disabled = !custom
+    this.signedTarget.hidden = this.signedTarget.disabled = custom
+    if (!custom) {
+      this.request?.abort()
+      this.request = undefined
+      this.inflowTarget.removeAttribute('aria-busy')
+      return
+    }
+    if (this.columnTarget.value !== this.loadedColumn) void this.loadValues(this.inflowTarget.value)
+  }
+
+  columnChanged() { void this.loadValues('') }
+
+  private async loadValues(selected: string) {
+    this.request?.abort()
+    this.request = undefined
+    this.loadedColumn = undefined
+    this.statusTarget.textContent = ''
+    const column = this.columnTarget.value
+    const select = this.inflowTarget
+    select.replaceChildren(new Option(column ? 'Loading values…' : 'Select value',''))
+    if (!column) {
+      select.removeAttribute('aria-busy')
+      return
+    }
+    const request = new AbortController()
+    this.request = request
+    select.setAttribute('aria-busy','true')
+    const url = new URL(this.valuesUrlValue,window.location.href)
+    url.searchParams.set('column',column)
+    try {
+      const { values } = await requestJson<{values:string[]}>(url.toString(),{signal:request.signal})
+      if (request.signal.aborted) return
+      select.replaceChildren(new Option(values.length ? 'Select value' : 'No values in this column',''),
+        ...values.map((value)=>new Option(value,value,false,value===selected)))
+      this.loadedColumn = column
+    } catch (error) {
+      if (request.signal.aborted) return
+      select.replaceChildren(new Option('Select value',''))
+      this.statusTarget.textContent = error instanceof Error ? error.message : 'Unable to load values for this column.'
+    } finally {
+      if (this.request === request) {
+        this.request = undefined
+        select.removeAttribute('aria-busy')
+      }
+    }
+  }
+}
+
+app.register('import-configuration', ImportConfiguration)
+
 function postJson<T>(path: string, data: unknown) {
   return requestJson<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
 }
@@ -166,23 +287,25 @@ class CsvUpload extends Controller<HTMLFormElement> {
 
   async upload(event: SubmitEvent) {
     event.preventDefault()
-    const button = event.submitter as HTMLButtonElement
-    button.disabled = true
+    const button = event.submitter
+    if (button instanceof HTMLButtonElement) button.disabled = true
     try {
       const values = new FormData(this.element)
-      const uploaded = values.get('csv_file')
+      const uploaded = values.get('import[csv_file]') ?? values.get('csv_file')
       const file = uploaded instanceof File && uploaded.size ? uploaded : null
-      const raw = file ? await file.text() : String(values.get('raw_text') ?? '')
+      const raw = file ? await file.text() : String(values.get('import[raw_file_str]') ?? values.get('raw_text') ?? '')
       if (!raw.trim()) throw new Error('Choose a CSV file or paste CSV data.')
-      const result = Papa.parse<string[]>(raw.trim(), { delimiter: String(values.get('col_sep') ?? ',') })
+      const separator = String(values.get('import[col_sep]') ?? values.get('col_sep') ?? ',')
+      const result = Papa.parse<string[]>(raw.trim(), { delimiter:separator })
       const [first, ...data] = result.data
       if (result.errors.length || !first?.length || !data.length) throw new Error('CSV must include headers and at least one valid row.')
       const headers = first
       const existing = this.element.dataset.importId
       const filename = file?.name ?? 'import.csv'
-      if (existing) await requestJson(`/imports/${existing}/upload`, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename, headers }) })
       const { id } = existing ? { id: existing } : await postJson<{ id: string }>('/imports/drafts', { kind: values.get('kind'), filename, headers })
+      const accountId = values.get('import[account_id]')
+      const { uploadId } = await requestJson<{ uploadId: string }>(`/imports/${id}/upload`, { method:'PUT', headers:{ 'Content-Type':'application/json' },
+        body:JSON.stringify({ filename,headers,separator,expectedRows:data.length,accountId:accountId ?? undefined }) })
       const normalizedRows=data.map((row)=>row.map((cell)=>cell.trim()))
       for (let offset = 0; offset < normalizedRows.length;) {
         const batch: string[][] = []
@@ -194,14 +317,14 @@ class CsvUpload extends Controller<HTMLFormElement> {
           batch.push(row)
           bytes += size
         }
-        await postJson(`/imports/${id}/rows`, { start: offset + 1, rows: batch })
+        await postJson(`/imports/${id}/rows`, { start: offset + 1, rows: batch, uploadId })
         offset += batch.length
         this.statusTarget.textContent = `Saved ${offset.toLocaleString('en-US')} / ${normalizedRows.length.toLocaleString('en-US')} rows.`
       }
-      window.location.assign(`/imports/${id}${existing ? '/configuration' : ''}`)
+      window.location.assign(`/imports/${id}/configuration?template_hint=true&notice=CSV+uploaded+successfully.`)
     } catch (error) {
       this.statusTarget.textContent = error instanceof Error ? error.message : 'Unable to read the CSV file.'
-      button.disabled = false
+      if (button instanceof HTMLButtonElement) button.disabled = false
     }
   }
 }

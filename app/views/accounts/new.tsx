@@ -1,75 +1,48 @@
-import { Buttonish, Dialog, FilledIcon, type IconName } from '../../components/DS/buttonish'
-import type { Account } from '../../models/ledger'
-import { accountDetailFields, accountDetailName, accountables } from '../../models/account/accountable'
-import { MoneyField } from '../layouts/application'
+import type { Child } from 'hono/jsx'
+import { Dialog, FilledIcon, Icon } from '../../components/DS/buttonish'
+import { accountables } from '../../models/account/accountable'
 
-const itemClass = 'flex items-center gap-4 w-full text-center focus:outline-hidden hover:bg-surface-hover focus:bg-surface-hover fg-primary border border-transparent block px-2 rounded-lg p-2'
+const itemClass = 'flex items-center gap-4 w-full text-center focus:outline-hidden hover:bg-surface-hover focus:bg-surface-hover fg-primary border border-transparent rounded-lg p-2'
+const keyClass = 'flex h-5 min-w-5 items-center justify-center rounded-md bg-alpha-black-50 px-1'
+const typeOrder = ['depository','investment','crypto','property','vehicle','credit_card','loan','other_asset','other_liability'] as const
+export const accountTypeTitle = 'What would you like to add?'
+export const accountMethodTitle = 'How would you like to add it?'
+
+function PickerOptions({children}:{children?:Child}) {
+  return <div data-controller="list-keyboard-navigation">
+    <button type="button" hidden data-controller="hotkey" data-hotkey="k,K,ArrowUp,ArrowLeft" data-action="list-keyboard-navigation#focusPrevious">Previous</button>
+    <button type="button" hidden data-controller="hotkey" data-hotkey="j,J,ArrowDown,ArrowRight" data-action="list-keyboard-navigation#focusNext">Next</button>
+    <div class="text-sm">{children}</div>
+    <div class="hidden md:flex items-center gap-x-5 border-t border-alpha-black-25 px-2 pt-4 mt-2 text-secondary text-sm">
+      <div class="flex items-center gap-2"><span>Select</span><kbd class={keyClass}><Icon name="corner-down-left" size="sm" /></kbd></div>
+      <div class="flex items-center gap-2"><span>Navigate</span><kbd class={keyClass}><Icon name="arrow-up" size="sm" /></kbd>
+        <kbd class={keyClass}><Icon name="arrow-down" size="sm" /></kbd></div>
+      <div class="ml-auto flex items-center gap-2"><button type="button" data-action="DS--dialog#close">Close</button><kbd class={keyClass}>ESC</kbd></div>
+    </div>
+  </div>
+}
+
 export function AccountTypePicker({ classification, returnTo }: { classification?: string; returnTo?: string }) {
   const tail = returnTo ? '&return_to=' + encodeURIComponent(returnTo) : ''
-  return <Dialog title="New account">
-    <div class="text-sm">{accountables.filter((account) => !classification || account.classification === classification).map((account) =>
-      <a href={`/${account.path}/new?step=method_select${tail}`} class={itemClass} data-turbo-frame="modal">
-        <FilledIcon icon={account.icon as IconName} />{account.singular}
+  const filter = classification==='asset' || classification==='liability' ? classification : undefined
+  const items = typeOrder.map((type)=>accountables.find((item)=>item.type===type)!).filter((item)=>!filter||item.classification===filter)
+  return <Dialog title={accountTypeTitle}>
+    <PickerOptions>
+      {items.map((account)=><a href={'/'+account.path+'/new?step=method_select'+tail} class={itemClass} data-turbo-frame="modal">
+        <FilledIcon icon={account.icon} color={account.color} />{account.singular}
       </a>)}
-      {!returnTo && <a class={itemClass} href="/imports/new?type=AccountImport" data-turbo-frame="modal"><FilledIcon icon="download" />Import accounts</a>}
-    </div>
+      {!returnTo && <form method="post" action="/imports?import%5Btype%5D=AccountImport" data-turbo-frame="_top">
+        <button type="submit" class={itemClass}><FilledIcon icon="download" color="#F79009" />Import accounts</button>
+      </form>}
+    </PickerOptions>
   </Dialog>
 }
 
 export function AccountMethodPicker({ item, returnTo }: { item: typeof accountables[number]; returnTo?: string }) {
-  return <Dialog title="Add account">
-    <div class="text-sm"><a href={`/${item.path}/new${returnTo ? '?return_to=' + encodeURIComponent(returnTo) : ''}`} class={itemClass} data-turbo-frame="modal">
-      <FilledIcon icon="plus" /><span>Add manually</span>
-    </a></div>
-  </Dialog>
-}
-
-const subtypes: Partial<Record<Account['type'], [string, string][]>> = {
-  depository: [['checking', 'Checking'], ['savings', 'Savings'], ['hsa', 'Health Savings Account'], ['cd', 'Certificate of Deposit'], ['money_market', 'Money Market']],
-  investment: [['brokerage', 'Brokerage'], ['pension', 'Pension'], ['retirement', 'Retirement'], ['401k', '401(k)'],
-    ['roth_401k', 'Roth 401(k)'], ['529_plan', '529 Plan'], ['hsa', 'Health Savings Account'], ['mutual_fund', 'Mutual Fund'],
-    ['ira', 'Traditional IRA'], ['roth_ira', 'Roth IRA'], ['angel', 'Angel']],
-  property: [['single_family_home','Single Family Home'],['multi_family_home','Multi-Family Home'],['condominium','Condominium'],
-    ['townhouse','Townhouse'],['investment_property','Investment Property'],['second_home','Second Home']],
-  loan: [['mortgage','Mortgage'],['student','Student Loan'],['auto','Auto Loan'],['other','Other Loan']],
-}
-
-export function AccountForm({ item, account, balance, returnTo }: {
-  item: typeof accountables[number]; account?: Account; balance?: string; returnTo?: string
-}) {
-  const url = `/${item.path}${account ? '/' + account.id : ''}`
-  const options = subtypes[item.type]
-  const details = account?.details ? JSON.parse(account.details) as Record<string, string> : {}
-  const fields = accountDetailFields[item.type] ?? []
-  return <Dialog title={account ? 'Edit ' + account.name : 'New ' + item.singular.toLowerCase()}>
-    <form method="post" action={url} data-turbo="false" class="flex flex-col gap-4 justify-between grow text-primary">
-      <div class="grow space-y-2">
-        {account && <input type="hidden" name="_method" value="patch" />}
-        <input type="hidden" name="account[accountable_type]" value={item.type} />
-        <input type="hidden" name="account[return_to]" value={returnTo} />
-        <div class="form-field"><label class="form-field__label" for="account_name">Account name</label>
-          <input id="account_name" class="form-field__input" name="account[name]" placeholder="Enter account name" value={account?.name} required /></div>
-        <MoneyField name="account[balance]" currencyName="account[currency]" label="Current balance"
-          value={balance??'0'} currency={account?.currency??'VND'} required />
-        {options && <div class="form-field"><label class="form-field__label" for="account_subtype">Subtype</label>
-          <select id="account_subtype" class="form-field__input" name="account[subtype]"><option value="">(none)</option>
-            {options.map(([value, name]) => <option value={value} selected={account?.subtype === value}>{name}</option>)}</select></div>}
-        {!!fields.length && <details class="group"><summary class="px-3 py-2 rounded-xl cursor-pointer bg-surface text-sm font-medium">Additional details</summary>
-          <div class="grid gap-2 sm:grid-cols-2 mt-2">{fields.map((field) => {
-            const name = accountDetailName(field)
-            const id = 'account_detail_' + field.key
-            const moneyField=(item.type==='loan'&&field.key==='initial_balance')||(item.type==='credit_card'&&field.key==='minimum_payment')
-            if(moneyField) return <MoneyField name={name} label={field.label} value={details[field.key]} currency="VND"
-              currencyName="account[accountable_attributes][currency]" required={item.type==='loan'} />
-            return <div class="form-field"><label class="form-field__label" for={id}>{field.label}</label>
-              {field.options ? <select class="form-field__input" name={name} id={id}><option value="">(none)</option>
-                {field.options.map(([value,label]) => <option value={value} selected={details[field.key] === value}>{label}</option>)}</select>
-                : <input class="form-field__input" name={name} id={id} type={field.type ?? 'text'}
-                  step={field.type === 'number' ? 'any' : undefined} value={details[field.key]} />}</div>
-          })}</div>
-        </details>}
-      </div>
-      <input class="form-field__submit" type="submit" value="Save" />
-    </form>
+  const tail = returnTo ? '?return_to=' + encodeURIComponent(returnTo) : ''
+  return <Dialog title={accountMethodTitle} backHref={'/accounts/new'+tail}>
+    <PickerOptions><a href={'/'+item.path+'/new'+tail} class={itemClass} data-turbo-frame="modal">
+      <FilledIcon icon="keyboard" />Enter account balance
+    </a></PickerOptions>
   </Dialog>
 }

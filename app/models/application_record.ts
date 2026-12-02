@@ -32,6 +32,13 @@ export function optional(value: unknown, label: string, max = 240) {
   return value === undefined || value === null || value === '' ? null : required(value, label, max)
 }
 
+export function storedInteger(value: string, label: string) {
+  const integer = Number.parseInt(value.replace(/(?<=\d)_(?=\d)/g,''),10)
+  if (Number.isNaN(integer)) return null
+  if (integer < -2147483648 || integer > 2147483647) throw new InputError(`${label} is outside the supported range.`)
+  return String(integer)
+}
+
 export const defaultTimeZone='Asia/Ho_Chi_Minh'
 
 export function today(timeZone=defaultTimeZone) {

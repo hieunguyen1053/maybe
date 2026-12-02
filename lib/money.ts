@@ -16,6 +16,10 @@ export function decimal(value: unknown, label = 'Amount', scale = 4) {
   return amount.toDecimalPlaces(scale)
 }
 
+export function optionalDecimal(value:unknown,label:string) {
+  return value===undefined || value===null || (typeof value==='string' && !value.trim()) ? null : decimal(value,label)
+}
+
 export function amountKey(value: string) {
   const scaled = BigInt(new Money(value).times(10000).toFixed(0))
   return (amountOffset + scaled).toString().padStart(20, '0')

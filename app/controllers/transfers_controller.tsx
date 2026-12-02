@@ -8,6 +8,7 @@ import { TransactionRow } from '../views/transactions/_table'
 import { TransferForm, type TransferDraft } from '../views/transfers/_form'
 import { TransferDrawer, type TransferLeg } from '../views/transfers/show'
 import { backPath, form, noticePath, redirect, render, type AppContext } from './application_controller'
+import { redirectToTransactionCalendar } from './transactions/calendar_navigation'
 import type { Environment } from '../../config/worker_types'
 
 export const transferRoutes = new Hono<Environment>()
@@ -87,6 +88,8 @@ async function updateTransfer(c: AppContext, id: string, data: Record<string, st
     sql(db, 'UPDATE entries SET category_id=? WHERE id=? AND transfer_id=?', category, outflow.id, id),
     touchLedger(db),
   ])
+  const calendar = redirectToTransactionCalendar(c, 'Transfer updated')
+  if (calendar) return calendar
   if (c.req.header('Accept')?.includes(streamType)) {
     const entries = await transferEntries(db, id)
     const accountActivity = /^\/accounts\/[^/?]+(?:\?|$)/.test(destination)
@@ -100,7 +103,7 @@ async function updateTransfer(c: AppContext, id: string, data: Record<string, st
 async function removeTransfer(c: AppContext, id: string) {
   await getTransfer(c.env.DB, id)
   await unmatchTransfer(c.env.DB, id)
-  return redirect(c, backPath(c, '/transactions'), 'Transfer removed')
+  return redirectToTransactionCalendar(c, 'Transfer removed') ?? redirect(c, backPath(c, '/transactions'), 'Transfer removed')
 }
 
 transferRoutes.on(['PUT', 'PATCH', 'POST'], '/transfers/:id', async (c) => {

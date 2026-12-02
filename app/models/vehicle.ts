@@ -1,0 +1,23 @@
+import { saveManualAccount, type ExistingManualAccount } from './account/manual_form'
+import { storedInteger } from './application_record'
+import { formatMeasurement } from './measurement'
+
+export const defaultMileageUnit = 'mi'
+export const vehicleMileageUnits = [{ value:'mi', label:'Miles' }, { value:'km', label:'Kilometers' }]
+
+export function vehicleMileage(details: Record<string,unknown>) {
+  return formatMeasurement(details.mileage_value,details.mileage_unit ?? defaultMileageUnit)
+}
+
+const detailParsers = {
+  make: (value:string) => value,
+  model: (value:string) => value,
+  year: (value:string) => storedInteger(value,'Year'),
+  mileage_value: (value:string) => storedInteger(value,'Mileage'),
+  mileage_unit: (value:string) => value,
+}
+
+export function saveVehicle(db: D1Database, input: Record<string,unknown>, existing?: ExistingManualAccount) {
+  const details = !existing && input.mileage_unit === undefined ? {...input,mileage_unit:defaultMileageUnit} : input
+  return saveManualAccount(db,details,'vehicle',detailParsers,existing)
+}

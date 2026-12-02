@@ -5,7 +5,7 @@ export type MenuItem = {
   text: string
   href: string
   icon?: IconName
-  method?: 'get' | 'post' | 'delete'
+  method?: 'get' | 'post' | 'put' | 'delete'
   confirm?: string
   frame?: string
   destructive?: boolean
@@ -42,6 +42,6 @@ function MenuItemRow({ item }: { item: MenuItem }) {
   if (item.method === 'post') return <div class="px-1"><form method="post" action={item.href} data-turbo-confirm={item.confirm}>
     <button type="submit" class={classes}>{content}</button>
   </form></div>
-  return <div class="px-1"><a href={item.href} data-turbo-method={item.method === 'delete' ? 'delete' : undefined}
+  return <div class="px-1"><a href={item.href} data-turbo-method={item.method === 'delete' || item.method === 'put' ? item.method : undefined}
     data-turbo-confirm={item.confirm} data-turbo-frame={item.frame} class={classes}>{content}</a></div>
 }

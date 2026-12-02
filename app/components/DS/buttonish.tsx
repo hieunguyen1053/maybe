@@ -5,7 +5,7 @@ import { Activity, ArrowRightLeft, Bitcoin, CarFront, ChartLine, CircleMinus, Ci
   Download, Dices, Dog, Drama, Drill, Drum, Dumbbell, Ellipsis, Gamepad2, GitBranch, GraduationCap, HandCoins, HandHelping, HardDriveUpload, Heart, IceCreamCone,
   Info, Layers, Lightbulb, ListFilter, LogOut, Map, Megaphone, MessageCircleQuestion, Minus, Palette, PanelLeft, Phone, PiggyBank, Pill, Pizza, Plane, Plus, Printer, Puzzle, Ribbon,
   Pencil, RefreshCw, Search, Settings, Shapes, Store, Tags, TriangleAlert, Wallet, X } from 'lucide-static'
-import { ShieldPlus, Tag, Ticket, Trees } from 'lucide-static'
+import { Check, CornerDownLeft, Keyboard, Link2, ShieldPlus, Tag, Ticket, Trees } from 'lucide-static'
 
 const icons = {
   'arrow-right-left': ArrowRightLeft, 'minus-circle': CircleMinus, 'plus-circle': CirclePlus, bitcoin: Bitcoin, 'car-front': CarFront,
@@ -16,7 +16,7 @@ const icons = {
   'corner-down-right': CornerDownRight, dices: Dices, dog: Dog, drama: Drama, drill: Drill, drum: Drum, dumbbell: Dumbbell, 'gamepad-2': Gamepad2,
   'graduation-cap': GraduationCap, 'hand-helping': HandHelping, heart: Heart, 'ice-cream-cone': IceCreamCone, lightbulb: Lightbulb, phone: Phone,
   'piggy-bank': PiggyBank, pill: Pill, pizza: Pizza, plane: Plane, printer: Printer, puzzle: Puzzle, ribbon: Ribbon, 'shield-plus': ShieldPlus,
-  tag: Tag, ticket: Ticket, trees: Trees,
+  tag: Tag, ticket: Ticket, trees: Trees, check: Check, 'link-2': Link2, keyboard: Keyboard, 'corner-down-left': CornerDownLeft,
   'credit-card': CreditCard, download: Download, ellipsis: Ellipsis, 'git-branch': GitBranch, 'hard-drive-upload': HardDriveUpload,
   info: Info, layers: Layers, 'list-filter': ListFilter, 'log-out': LogOut, map: Map, megaphone: Megaphone, 'message-circle-question': MessageCircleQuestion, palette: Palette, 'panel-left': PanelLeft, plus: Plus,
   'refresh-cw': RefreshCw, search: Search, settings: Settings, shapes: Shapes, store: Store, tags: Tags, 'trash-2': Trash2, 'triangle-alert': TriangleAlert, wallet: Wallet, minus: Minus, x: X,
@@ -64,11 +64,11 @@ export function TurboFrame({ id, source, loading, children, classes }: {
   return <turbo-frame id={id} src={source} loading={loading} class={classes}>{children}</turbo-frame>
 }
 
-export function Dialog({ title, children, variant = 'modal', subtitle, header }: {
-  title: Child; children?: Child; variant?: 'modal' | 'drawer'; subtitle?: string; header?: Child
+export function Dialog({ title, children, variant = 'modal', subtitle, header, frame, backHref }: {
+  title: Child; children?: Child; variant?: 'modal' | 'drawer'; subtitle?: string; header?: Child; frame?: string; backHref?: string
 }) {
   const drawer = variant === 'drawer'
-  return <TurboFrame id={variant}><dialog class={`w-full h-full bg-transparent theme-dark:backdrop:bg-alpha-black-900 backdrop:bg-overlay ${drawer ? 'lg:p-3' : 'lg:p-1'}`}
+  return <TurboFrame id={frame ?? variant}><dialog class={`w-full h-full bg-transparent theme-dark:backdrop:bg-alpha-black-900 backdrop:bg-overlay ${drawer ? 'lg:p-3' : 'lg:p-1'}`}
     data-controller="DS--dialog hotkey" data-DS--dialog-auto-open-value="true" data-DS--dialog-reload-on-close-value="false"
     data-action="mousedown->DS--dialog#clickOutside keydown.esc->DS--dialog#close">
     <div class={`flex h-full w-full ${drawer ? 'items-end justify-end' : 'items-center justify-center'}`}>
@@ -77,6 +77,7 @@ export function Dialog({ title, children, variant = 'modal', subtitle, header }:
         <div class="grow overflow-y-auto py-4 space-y-4 flex flex-col">
           <header class={`px-4 flex flex-col gap-2 ${header ? 'relative' : ''}`}>
             <div class="flex items-center justify-between gap-2">
+              {backHref && <Buttonish href={backHref} frame={frame ?? variant} variant="icon" icon="arrow-left" label="Back to account types" />}
               {header ? <h2 class="sr-only">{title}</h2> : <h2 class={drawer ? 'font-medium text-primary text-lg' : 'font-medium text-primary'}>{title}</h2>}
               <Buttonish icon="x" variant="icon" classes={header ? 'ml-auto absolute top-3 right-3 z-10' : 'ml-auto'} action="DS--dialog#close" label="Close" />
             </div>
@@ -90,8 +91,10 @@ export function Dialog({ title, children, variant = 'modal', subtitle, header }:
   </dialog></TurboFrame>
 }
 
-export function FilledIcon({ icon }: { icon: IconName }) {
-  return <div class="flex items-center justify-center shrink-0 rounded-lg bg-container-inset text-primary h-8 w-8">
+export function FilledIcon({ icon, color }: { icon: IconName; color?:string }) {
+  const tint = color && `color-mix(in oklab, ${color} 10%, transparent)`
+  return <div class={'flex items-center justify-center shrink-0 rounded-lg h-8 w-8 '+(color?'border':'bg-container-inset text-primary')}
+    style={color ? {color,backgroundColor:tint,borderColor:tint} : undefined}>
     <Icon name={icon} color="current" />
   </div>
 }

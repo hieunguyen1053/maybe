@@ -1,11 +1,32 @@
-import { InputError, first, rows, sql, touchLedger } from '../application_record'
-import { getEntry, type Entry } from '../ledger'
+import { InputError, first, required, rows, sql, touchLedger } from '../application_record'
+import { getEntry, type Account, type Entry } from '../ledger'
 import { amountKey, Money } from '../../../lib/money'
 import { shiftDate } from '../period'
 
-export async function transferCandidates(db: D1Database, entry: Entry, includeRejected=false) {
+const currentFamily = '(SELECT family_id FROM family_preferences WHERE id=1)'
+type MatchAccount = Pick<Account, 'id' | 'name' | 'type' | 'classification'>
+export type TransferMatchEntry = Entry & { account_name: string; account_type: Account['type']; account_classification: Account['classification'] }
+
+export async function transferMatchEntry(db: D1Database, id: string) {
+  const entry = await first<TransferMatchEntry>(db, `SELECT e.*,a.name AS account_name,a.type AS account_type,a.classification AS account_classification
+    FROM ledger e JOIN visible_accounts a ON a.id=e.account_id
+    WHERE e.id=? AND a.family_id=${currentFamily} AND e.kind IN ('transaction','transfer')`, id)
+  if (!entry) throw new InputError('Transaction not found.', 404)
+  return entry
+}
+
+export function transferMatchAccounts(db: D1Database, entry: Entry) {
+  return rows<MatchAccount>(db, `SELECT id,name,type,classification FROM visible_accounts WHERE family_id=${currentFamily}
+    AND id<>? AND status IN ('active','draft') ORDER BY name COLLATE NOCASE`, entry.account_id)
+}
+
+function paymentKind(type: string, classification: string) {
+  return type === 'loan' ? 'loan_payment' : classification === 'liability' ? 'cc_payment' : 'funds_movement'
+}
+
+export async function transferCandidates(db: D1Database, entry: Entry) {
   if (entry.kind !== 'transaction' || new Money(entry.amount).isZero()) return []
-  const sourceAccount=await first<{status:string}>(db,'SELECT status FROM visible_accounts WHERE id=?',entry.account_id)
+  const sourceAccount = await first<{ status: string }>(db, `SELECT status FROM visible_accounts WHERE id=? AND family_id=${currentFamily}`, entry.account_id)
   if(!sourceAccount||!['active','draft'].includes(sourceAccount.status)) return []
   const currentInflow=entry.amount.startsWith('-')
   const signFilter = entry.amount.startsWith('-')
@@ -18,41 +39,23 @@ export async function transferCandidates(db: D1Database, entry: Entry, includeRe
     ? 'ABS(CAST(? AS REAL)/NULLIF(CAST(e.amount AS REAL)*CAST(r.rate AS REAL),0))'
     : 'ABS(CAST(e.amount AS REAL)/NULLIF(CAST(? AS REAL)*CAST(r.rate AS REAL),0))'
   const rateArgs=currentInflow?[entry.currency]:[entry.date,entry.currency]
-  const candidates = await rows<Entry & { account_name: string }>(db, `SELECT e.*,a.name AS account_name
+  const candidates = await rows<Entry & { account_name: string; rate: string | null }>(db, `SELECT e.*,a.name AS account_name,r.rate
     FROM ledger e JOIN visible_accounts a ON a.id=e.account_id
     ${rateJoin}
-    WHERE e.id!=? AND e.account_id!=? AND a.status IN ('active','draft') AND e.kind='transaction' AND e.transfer_id IS NULL
+    WHERE e.id!=? AND e.account_id!=? AND a.family_id=${currentFamily} AND a.status IN ('active','draft') AND e.kind='transaction' AND e.transfer_id IS NULL
       AND e.date BETWEEN ? AND ? AND ${signFilter}
-      ${includeRejected ? '' : `AND NOT EXISTS (SELECT 1 FROM rejected_transfers r WHERE (r.inflow_entry_id=e.id AND r.outflow_entry_id=?)
-        OR (r.outflow_entry_id=e.id AND r.inflow_entry_id=?))`}
       AND ((e.currency=? AND e.amount_key=?) OR (e.currency!=? AND r.rate IS NOT NULL
         AND ${convertedRatio} BETWEEN 0.949 AND 1.051))
     ORDER BY ABS(julianday(e.date)-julianday(?)),e.date,e.id`,
     ...rateArgs,entry.id,entry.account_id,shiftDate(entry.date,-4),shiftDate(entry.date,4),
-    ...(includeRejected?[]:[entry.id,entry.id]),entry.currency,amountKey(new Money(entry.amount).negated().toFixed()),entry.currency,entry.amount,entry.date)
-  const inflow = entry.amount.startsWith('-') ? entry : undefined
-  const outflow = inflow ? undefined : entry
-  const matched = []
-  for (const candidate of candidates) {
-    const candidateInflow = candidate.amount.startsWith('-') ? candidate : undefined
-    const candidateOutflow = candidateInflow ? undefined : candidate
-    if ((inflow && !candidateOutflow) || (outflow && !candidateInflow)) continue
-    const source = outflow ?? candidateOutflow!
-    const destination = inflow ?? candidateInflow!
-    if (source.currency === destination.currency) {
-      if (new Money(source.amount).abs().eq(new Money(destination.amount).abs())) matched.push(candidate)
-      continue
-    }
-    const rate = await first<{rate:string}>(db,
-      'SELECT rate FROM market_rates WHERE from_currency=? AND to_currency=? AND date=?',
-      source.currency,destination.currency,source.date)
-    if (!rate) continue
-    const converted = new Money(source.amount).abs().times(rate.rate)
-    const destinationAmount = new Money(destination.amount).abs()
-    const difference = destinationAmount.minus(converted).abs()
-    if (difference.div(converted).lte('0.05')) matched.push(candidate)
-  }
-  return matched
+    entry.currency,amountKey(new Money(entry.amount).negated().toFixed()),entry.currency,entry.amount,entry.date)
+  return candidates.filter((candidate) => {
+    if (entry.currency === candidate.currency) return true
+    if (!candidate.rate) return false
+    const [outflow, inflow] = currentInflow ? [candidate, entry] : [entry, candidate]
+    const converted = new Money(outflow.amount).times(candidate.rate)
+    return !converted.isZero() && new Money(inflow.amount).abs().minus(converted).abs().lte(converted.times('0.05'))
+  })
 }
 
 export async function autoMatchTransfer(db: D1Database, entryId: string) {
@@ -61,17 +64,20 @@ export async function autoMatchTransfer(db: D1Database, entryId: string) {
 }
 
 async function autoMatchPairs(db:D1Database,importId?:string) {
+  const published = "(x.status='complete' OR (x.status='failed' AND x.failure_kind='revert'))"
   const importVisibilityFilter=importId
-    ? `AND (i.import_id IS NULL OR i.import_id=? OR EXISTS(SELECT 1 FROM imports x WHERE x.id=i.import_id AND x.status='complete'))
-      AND (o.import_id IS NULL OR o.import_id=? OR EXISTS(SELECT 1 FROM imports x WHERE x.id=o.import_id AND x.status='complete'))`
-    : `AND (i.import_id IS NULL OR EXISTS(SELECT 1 FROM imports x WHERE x.id=i.import_id AND x.status='complete'))
-      AND (o.import_id IS NULL OR EXISTS(SELECT 1 FROM imports x WHERE x.id=o.import_id AND x.status='complete'))`
+    ? `AND (i.import_id IS NULL OR i.import_id=? OR EXISTS(SELECT 1 FROM imports x WHERE x.id=i.import_id AND ${published}))
+      AND (o.import_id IS NULL OR o.import_id=? OR EXISTS(SELECT 1 FROM imports x WHERE x.id=o.import_id AND ${published}))`
+    : `AND (i.import_id IS NULL OR EXISTS(SELECT 1 FROM imports x WHERE x.id=i.import_id AND ${published}))
+      AND (o.import_id IS NULL OR EXISTS(SELECT 1 FROM imports x WHERE x.id=o.import_id AND ${published}))`
   const importArgs=importId?[importId,importId]:[]
   const pairs = await rows<{
     inflow_id:string; outflow_id:string; inflow_date:string; outflow_date:string
+    inflow_account_id:string; outflow_account_id:string
     inflow_name:string; outflow_name:string; inflow_amount:string; outflow_amount:string; inflow_currency:string; outflow_currency:string
     rate:string|null;to_name:string; to_classification:string; from_type:string; from_classification:string
   }>(db, `SELECT i.id AS inflow_id,o.id AS outflow_id,i.date AS inflow_date,o.date AS outflow_date,
+      i.account_id AS inflow_account_id,o.account_id AS outflow_account_id,
       i.name AS inflow_name,o.name AS outflow_name,i.amount AS inflow_amount,o.amount AS outflow_amount,
       i.currency AS inflow_currency,o.currency AS outflow_currency,r.rate,ia.name AS to_name,ia.classification AS to_classification,
       oa.type AS from_type,oa.classification AS from_classification
@@ -82,6 +88,7 @@ async function autoMatchPairs(db:D1Database,importId?:string) {
     LEFT JOIN market_rates r ON r.date=o.date AND r.from_currency=o.currency AND r.to_currency=i.currency
     WHERE i.kind='transaction' AND i.transfer_id IS NULL AND i.amount_key<'10000000000000000000'
       AND ia.status IN ('active','draft') AND oa.status IN ('active','draft')
+      AND ia.family_id=${currentFamily} AND oa.family_id=ia.family_id
       ${importVisibilityFilter}
       AND (
         (i.currency=o.currency AND CAST(i.amount AS REAL)=-CAST(o.amount AS REAL)) OR
@@ -105,12 +112,14 @@ async function autoMatchPairs(db:D1Database,importId?:string) {
     used.add(pair.inflow_id); used.add(pair.outflow_id)
     const id=crypto.randomUUID()
     const prefix=pair.to_classification==='liability'?'Payment':'Transfer'
-    const paymentType=pair.from_type==='loan'?'loan_payment':pair.from_classification==='liability'?'cc_payment':'funds_movement'
+    const paymentType=paymentKind(pair.from_type,pair.from_classification)
     pending.push(
       sql(db, `INSERT INTO transfers(id,name,date,status,source,payment_type,inflow_entry_id,outflow_entry_id)
         SELECT ?,?,?,'pending','match',?,?,? WHERE (
-          SELECT COUNT(*) FROM entries WHERE id IN (?,?) AND kind='transaction' AND transfer_id IS NULL
-        )=2`, id, prefix+' to '+pair.to_name, pair.inflow_date, paymentType, pair.inflow_id, pair.outflow_id, pair.inflow_id, pair.outflow_id),
+          SELECT COUNT(*) FROM entries WHERE kind='transaction' AND transfer_id IS NULL
+            AND ((id=? AND account_id=?) OR (id=? AND account_id=?))
+        )=2`, id, prefix+' to '+pair.to_name, pair.inflow_date, paymentType, pair.inflow_id, pair.outflow_id,
+      pair.inflow_id, pair.inflow_account_id, pair.outflow_id, pair.outflow_account_id),
       sql(db, `UPDATE entries SET kind='transfer',transfer_id=?,transaction_kind=CASE WHEN id=? THEN ? ELSE 'funds_movement' END
         WHERE id IN (?,?) AND EXISTS(SELECT 1 FROM transfers WHERE id=?)`, id, pair.outflow_id, paymentType, pair.inflow_id, pair.outflow_id, id),
     )
@@ -123,29 +132,84 @@ export async function autoMatchImportedTransfers(db:D1Database,importId:string) 
   await autoMatchPairs(db,importId)
 }
 
-export async function matchTransfer(db: D1Database, source: string, target: string, status:'pending'|'confirmed'='pending',includeRejected=true) {
-  const entry = await getEntry(db, source)
-  const match = (await transferCandidates(db, entry,includeRejected)).find((candidate) => candidate.id === target)
-  if (!match) throw new InputError('The transactions are no longer eligible to be matched.', 422)
+const unchangedTransaction = `EXISTS (SELECT 1 FROM ledger e JOIN visible_accounts a ON a.id=e.account_id
+  WHERE e.id=? AND e.account_id=? AND e.date=? AND e.amount_key=? AND e.currency=?
+    AND a.family_id=${currentFamily} AND e.kind='transaction' AND e.transfer_id IS NULL)`
+
+function matchSnapshot(entry: Entry) {
+  return [entry.id, entry.account_id, entry.date, amountKey(entry.amount), entry.currency]
+}
+
+function matchConflict() {
+  return new InputError('The transactions are no longer eligible to be matched.', 409)
+}
+
+export async function matchTransfer(db: D1Database, source: TransferMatchEntry, targetId: unknown) {
+  const target = await transferMatchEntry(db, required(targetId, 'Matching transaction', 64))
+  if (source.account_id === target.account_id) throw new InputError('Select a different account.')
+  if (source.transfer_id && source.transfer_id === target.transfer_id) {
+    const id = source.transfer_id
+    const [confirmed] = await db.batch([
+      sql(db, `UPDATE transfers SET status='confirmed' WHERE id=? AND
+        (SELECT COUNT(*) FROM entries WHERE id IN (?,?) AND transfer_id=?)=2`, id, source.id, target.id, id),
+      touchLedger(db),
+    ])
+    if (confirmed.meta.changes !== 1) throw matchConflict()
+    return id
+  }
+  if (source.transfer_id || target.transfer_id) throw matchConflict()
+  const [inflow, outflow] = new Money(source.amount).lt(0) ? [source, target] : [target, source]
+  const incoming = new Money(inflow.amount)
+  const outgoing = new Money(outflow.amount)
+  const opposite = inflow.currency === outflow.currency ? incoming.plus(outgoing).isZero() : incoming.lt(0) && outgoing.gt(0)
+  if (!opposite) throw new InputError('Must have opposite amounts.')
+  if (inflow.date < shiftDate(outflow.date, -4) || inflow.date > shiftDate(outflow.date, 4))
+    throw new InputError('Must be within 4 days.')
   const id = crypto.randomUUID()
-  const inflow = entry.amount.startsWith('-') ? entry : match
-  const outflow = inflow.id === entry.id ? match : entry
-  const [sourceAccount,destinationAccount] = await Promise.all([
-    first<{id:string;name:string;type:string;classification:string}>(db,'SELECT id,name,type,classification FROM accounts WHERE id=?',outflow.account_id),
-    first<{id:string;name:string;type:string;classification:string}>(db,'SELECT id,name,type,classification FROM accounts WHERE id=?',inflow.account_id),
-  ])
-  if(!sourceAccount || !destinationAccount) throw new InputError('The transfer account no longer exists.',409)
-  const paymentType=sourceAccount.type==='loan'?'loan_payment':sourceAccount.classification==='liability'?'cc_payment':'funds_movement'
-  const result = await db.batch([
+  const paymentType = paymentKind(outflow.account_type, outflow.account_classification)
+  const prefix = inflow.account_classification === 'liability' ? 'Payment' : 'Transfer'
+  const [matched] = await db.batch([
     sql(db, `INSERT INTO transfers(id,name,date,status,source,payment_type,inflow_entry_id,outflow_entry_id)
-      SELECT ?,?,?,?,'match',?,?,? WHERE (SELECT COUNT(*) FROM entries WHERE id IN (?,?) AND kind='transaction' AND transfer_id IS NULL)=2`,
-      id,(destinationAccount.classification==='liability'?'Payment':'Transfer')+' to '+destinationAccount.name,
-      inflow.date,status,paymentType,inflow.id,outflow.id,inflow.id,outflow.id),
-    sql(db, `UPDATE entries SET kind='transfer',transfer_id=?,transaction_kind=CASE WHEN id=? THEN ? ELSE 'funds_movement' END WHERE id IN (?,?)
-      AND EXISTS(SELECT id FROM transfers WHERE id=?)`, id,outflow.id,paymentType,inflow.id,outflow.id,id),
+      SELECT ?,?,?,'confirmed','match',?,?,? WHERE ${unchangedTransaction} AND ${unchangedTransaction}`,
+      id, `${prefix} to ${inflow.account_name}`, inflow.date, paymentType, inflow.id, outflow.id, ...matchSnapshot(inflow), ...matchSnapshot(outflow)),
+    sql(db, `UPDATE entries SET kind='transfer',transfer_id=?,transaction_kind=CASE WHEN id=? THEN ? ELSE 'funds_movement' END
+      WHERE id IN (?,?) AND EXISTS(SELECT 1 FROM transfers WHERE id=?)`, id, outflow.id, paymentType, inflow.id, outflow.id, id),
     touchLedger(db),
   ])
-  if (result[0].meta.changes !== 1) throw new InputError('The transactions are no longer eligible to be matched.', 409)
+  if (matched.meta.changes !== 1) throw matchConflict()
+  return id
+}
+
+export async function createTransferMatch(db: D1Database, source: TransferMatchEntry, targetId: unknown) {
+  if (source.transfer_id) throw matchConflict()
+  const target = await first<MatchAccount>(db, `SELECT id,name,type,classification FROM visible_accounts WHERE id=? AND family_id=${currentFamily}`,
+    required(targetId, 'Target account', 64))
+  if (!target) throw new InputError('Account not found.', 404)
+  if (target.id === source.account_id) throw new InputError('Select a different account.')
+
+  const id = crypto.randomUUID()
+  const counterpart = crypto.randomUUID()
+  const outgoing = new Money(source.amount).gt(0)
+  const from = outgoing ? { type:source.account_type, classification:source.account_classification } : target
+  const to = outgoing ? target : { name:source.account_name, classification:source.account_classification }
+  const paymentType = paymentKind(from.type, from.classification)
+  const prefix = to.classification === 'liability' ? 'Payment' : 'Transfer'
+  const amount = new Money(source.amount).negated().toFixed()
+  const [matched] = await db.batch([
+    sql(db, `INSERT INTO transfers(id,name,date,status,source,payment_type,inflow_entry_id,outflow_entry_id)
+      SELECT ?,?,?,'confirmed','match',?,?,? WHERE ${unchangedTransaction}
+      AND EXISTS(SELECT 1 FROM visible_accounts WHERE id=? AND family_id=${currentFamily})`,
+      id, `${prefix} to ${to.name}`, source.date, paymentType, outgoing ? counterpart : source.id, outgoing ? source.id : counterpart,
+      ...matchSnapshot(source), target.id),
+    sql(db, `INSERT INTO entries(id,account_id,kind,transaction_kind,date,name,amount,amount_key,currency,transfer_id,transaction_id)
+      SELECT ?,?,'transfer',?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM transfers WHERE id=?)`,
+      counterpart, target.id, outgoing ? 'funds_movement' : paymentType, source.date, `Transfer to ${to.name}`, amount,
+      amountKey(amount), source.currency, id, crypto.randomUUID(), id),
+    sql(db, `UPDATE entries SET kind='transfer',transfer_id=?,transaction_kind=? WHERE id=?
+      AND EXISTS(SELECT 1 FROM transfers WHERE id=?)`, id, outgoing ? paymentType : 'funds_movement', source.id, id),
+    touchLedger(db),
+  ])
+  if (matched.meta.changes !== 1) throw matchConflict()
   return id
 }
 

@@ -169,8 +169,8 @@ async function calculate(db: D1Database, day: string, {
     includeFamilyHistory ? familyAccounts(db) : allAccounts(db),
     allLedger(db, dataEnd, includeFamilyHistory),
     rows<Rate>(db, 'SELECT * FROM market_rates WHERE date <= ? OR date = ?', dataEnd, holdingSyncDay),
-    rows<Price>(db, `SELECT p.*, s.ticker, s.name, s.currency FROM market_prices p
-      JOIN securities s ON s.id = p.security_id WHERE p.date <= ?
+    rows<Price>(db, `SELECT p.security_id,p.date,p.price,s.ticker,s.name,p.currency FROM market_prices p
+      JOIN securities s ON s.id=p.security_id WHERE p.date<=? AND p.quote_rank=1
       UNION ALL SELECT id, NULL, NULL, ticker, name, currency FROM securities ORDER BY date`, dataEnd),
     trendDays.length ? rows<LedgerRange & { account_id: string }>(db, `SELECT account_id,${ledgerRangeColumns}
       FROM ledger GROUP BY account_id`) : [],
@@ -385,6 +385,53 @@ async function calculate(db: D1Database, day: string, {
 export class FinanceCompute extends DurableObject<Bindings> {
   private passwordWork: Promise<unknown> = Promise.resolve()
   private refresh?: Promise<Dashboard>
+  private publishedLedgerRevision = -1
+
+  async fetch(request: Request) {
+    const session = request.headers.get('X-IFinance-Session')
+    if (new URL(request.url).pathname!=='/ledger_updates' || request.headers.get('Upgrade')!=='websocket' || !session)
+      return new Response(null,{status:404})
+    const [client,server] = Object.values(new WebSocketPair())
+    this.ctx.acceptWebSocket(server,[session])
+    const revision = await this.ledgerRevision()
+    server.send(String(revision))
+    return new Response(null,{status:101,webSocket:client})
+  }
+
+  async publishLedgerRevision() {
+    if (!this.ctx.getWebSockets().length) return
+    const revision = await this.ledgerRevision()
+    if (revision<=this.publishedLedgerRevision) return
+
+    const sockets = this.ctx.getWebSockets().map((socket)=>({socket,session:this.ctx.getTags(socket)[0]}))
+    const sessions = await rows<{digest:string}>(this.env.DB,`SELECT s.digest FROM sessions s JOIN users u ON u.id=s.user_id
+      JOIN family_preferences f ON f.id=1 AND f.family_id=u.family_id
+      WHERE s.expires_at>? AND u.active=1 AND s.digest IN (SELECT value FROM json_each(?))`,
+      Math.floor(Date.now()/1000),JSON.stringify([...new Set(sockets.map(({session})=>session))]))
+    if (revision<=this.publishedLedgerRevision) return
+    this.publishedLedgerRevision = revision
+    const active = new Set(sessions.map(({digest})=>digest))
+
+    for (const {socket,session} of sockets) {
+      if (socket.readyState!==WebSocket.OPEN) continue
+      try {
+        if (active.has(session)) socket.send(String(revision))
+        else socket.close(4001,'Session ended')
+      } catch { /* A client may disconnect during a broadcast. */ }
+    }
+  }
+
+  webSocketMessage(socket:WebSocket) {
+    socket.close(1008,'Read-only connection')
+  }
+
+  webSocketClose(socket:WebSocket) {
+    if (socket.readyState!==WebSocket.CLOSED) socket.close()
+  }
+
+  private async ledgerRevision() {
+    return (await first<{revision:number}>(this.env.DB,'SELECT revision FROM ledger_revision WHERE id=1'))?.revision ?? 0
+  }
 
   hash(password: string): Promise<string> {
     return this.passwordTask(() => hashPassword(password))

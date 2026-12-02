@@ -16,5 +16,5 @@ export interface Bindings {
 }
 export type Environment = {
   Bindings: Bindings
-  Variables: { user: User; sessionDigest: string; sidebarTab?: string; apiScope: Scope; apiKey: { name: string; created_at: string; last_used_at: string | null } | null }
+  Variables: { user: User; sessionDigest: string; ledgerRevision?: number; sidebarTab?: string; apiScope: Scope; apiFamilyId: string; apiKey: { name: string; created_at: string; last_used_at: string | null } | null }
 }

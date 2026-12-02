@@ -1,12 +1,18 @@
-import { familyTimeZone, familyToday, first, InputError, optional, required, rows, sql, date, touchLedger, today } from '../models/application_record'
+import { familyCurrency, familyTimeZone, familyToday, first, InputError, optional, required, rows, sql, date, touchLedger, today } from '../models/application_record'
 import { shiftDate } from '../models/period'
-import { accountInput, allAccounts, destroyAccount, getAccount, insertAccount, insertEntry, openingAnchorStatement, type Account, type Category, type Entry, type Security, type Merchant } from '../models/ledger'
+import { accountInput, destroyAccount, getAccount, insertAccount, insertEntry, openingAnchorStatement, type Account, type Category, type Entry, type Security, type Merchant } from '../models/ledger'
 import { currency, decimal, Money } from '../../lib/money'
 import { isFamilyExportMessage, processFamilyExport, scheduleFamilyExports } from './family_data_export_job'
 import { actionsFor, matchesRule, type Rule } from '../models/rule'
 import { enrich } from '../models/provider/openai'
 import { autoMatchImportedTransfers } from '../models/transfer/matcher'
+import { importRowValues, type DraftRow } from '../models/import/row'
+import { validateImportInflowValue } from '../models/import/configuration'
+import { editableImportStatus, importDependencies, importEditable, importRemovalBlocked, unlinkImportTransfers } from '../models/import/lifecycle'
+import { importMappingSteps, importTags, mappedResource, mappingFields, mappingPatch, normalizeMappingChoice, type MappingChoices, type ImportMappingCatalog } from '../models/import/mapping'
 import type { Bindings, JobMessage } from '../../config/worker_types'
+
+export { importMapKey } from '../models/import/mapping'
 
 export const importKinds = {
   transactions: 'Transactions', trades: 'Portfolio trades', accounts: 'Accounts',
@@ -21,20 +27,19 @@ export const fieldsByKind = {
 } satisfies Record<ImportKind, string[]>
 export const mandatory = {
   transactions: ['date', 'amount'], mint: ['date', 'amount'],
-  trades: ['date', 'ticker', 'qty', 'price'], accounts: ['entity_type', 'name', 'amount'],
+  trades: ['date', 'ticker', 'qty', 'price'], accounts: ['name', 'amount'],
 } satisfies Record<ImportKind, string[]>
 
 export type ImportRow = {
-  id: string; kind: ImportKind; filename: string; headers: string; mapping: string; account_id: string | null
+  id: string; family_id: string; kind: ImportKind; filename: string; headers: string; mapping: string; account_id: string | null
   status: 'draft' | 'processing' | 'complete' | 'reverting' | 'failed'; failure_kind:'import'|'revert'|null
-  row_count: number; processed: number; error: string | null; created_at: string
+  row_count: number; processed: number; error: string | null; created_at: string; updated_at: string | null
 }
-type DraftRow = { position: number; cells: string }
 type Input = Record<string, unknown>
 type Job = { id: string; kind: 'import' | 'revert' | 'rule' | 'rebuild' | 'account_delete'; ref: string; payload: string | null; cursor: string; attempts: number }
 
 export async function getImport(db: D1Database, id: string) {
-  const record = await first<ImportRow>(db, 'SELECT * FROM imports WHERE id = ?', id)
+  const record = await first<ImportRow>(db, 'SELECT * FROM imports WHERE id=? AND family_id=(SELECT family_id FROM family_preferences WHERE id=1)', id)
   if (!record) throw new InputError('Import not found.', 404)
   return record
 }
@@ -52,109 +57,150 @@ export const templateForKind: Record<ImportKind,string> = {
   mint: 'Date,Amount,Account Name,Description,Category,Labels,Currency,Notes,Transaction Type\r\n01/01/2024,-8.55,Checking,Starbucks,Food & Drink,Coffee|Breakfast,VND,Morning coffee,debit\r\n04/15/2024,2000,Savings,Paycheck,Income,,VND,Bi-weekly salary,credit\r\n',
 }
 
-export async function importValues(db: D1Database, record: ImportRow) {
-  const headers = JSON.parse(record.headers) as string[]
-  const mapping = JSON.parse(record.mapping) as Record<string,number>
-  const options = new Set([
-    ...(['transactions','mint'].includes(record.kind) ? ['category','tags'] : []),
-    ...(['transactions','mint','trades'].includes(record.kind) && !record.account_id ? ['account'] : []),
-    ...(['accounts','transactions','mint'].includes(record.kind) && 'entity_type' in mapping ? ['entity_type'] : []),
-  ].filter((key) => key in mapping))
-  const unique = new Map([...options].map((key) => [key,new Set<string>()]))
+export async function importValues(db: D1Database, record: ImportRow): Promise<ImportMappingCatalog> {
+  const mapping = JSON.parse(record.mapping) as Record<string,any>
+  const format = mapping.__configuration?.numberFormat ?? '1,234.56'
+  const defaultCurrency = await familyCurrency(db)
+  const options = mappingFields(record)
+  const counts = new Map([...options].map((key) => [key,new Map<string,number>()]))
   let cursor=0
   for (;;) {
-    const page=await rows<DraftRow>(db,'SELECT position,cells FROM import_rows WHERE import_id=? AND position>? ORDER BY position LIMIT 250',record.id,cursor)
+    const page=await rows<DraftRow>(db,'SELECT position,cells,edits FROM import_rows WHERE import_id=? AND position>? ORDER BY position LIMIT 250',record.id,cursor)
     for(const line of page){
-      const cells=JSON.parse(line.cells) as string[]
+      const values=importRowValues(line,record.kind,mapping,format,defaultCurrency)
       for(const key of options){
-        const value=(cells[mapping[key]] ?? '').trim()
-        if(!value) continue
-        if(key==='tags') value.split('|').map((tag)=>tag.trim()).filter(Boolean).forEach((tag)=>unique.get(key)!.add(tag))
-        else unique.get(key)!.add(value)
+        const items = key === 'tags' ? importTags(values[key]) : [(values[key] ?? '').trim()]
+        const fieldCounts = counts.get(key)!
+        for (const item of items) fieldCounts.set(item,(fieldCounts.get(item) ?? 0) + 1)
       }
     }
     if(page.length<250) break
     cursor=page.at(-1)!.position
   }
-  const accounts=await allAccounts(db)
-  const categories=await rows<Category>(db,'SELECT * FROM categories')
-  const tags=await rows<{id:string;name:string;color:string}>(db,'SELECT id,name,color FROM tags')
-  const types=['depository','investment','property','vehicle','crypto','other_asset','credit_card','loan','other_liability']
-  const accountTypes=types.map((type)=>({id:type,name:({depository:'Depository',investment:'Investment',property:'Property',vehicle:'Vehicle',crypto:'Crypto',other_asset:'OtherAsset',credit_card:'CreditCard',loan:'Loan',other_liability:'OtherLiability'} as Record<string,string>)[type]}))
-  return { headers, values:Object.fromEntries([...unique].map(([key,set])=>[key,[...set].sort()])),accounts,categories,tags,accountTypes }
+  const household = 'family_id=(SELECT family_id FROM family_preferences WHERE id=1)'
+  const [accounts,categories,tags] = await Promise.all([
+    rows<Account>(db, `SELECT * FROM visible_accounts WHERE ${household} AND status IN ('active','draft') ORDER BY name COLLATE NOCASE`),
+    rows<Category>(db, `SELECT * FROM categories WHERE ${household} ORDER BY name COLLATE NOCASE,id`),
+    rows<{id:string;name:string;color:string}>(db, `SELECT id,name,color FROM tags WHERE ${household} ORDER BY name COLLATE NOCASE`),
+  ])
+  return { values:Object.fromEntries([...counts].map(([key,byValue])=>[key,[...byValue.keys()].sort()])),
+    counts:Object.fromEntries([...counts].map(([key,byValue])=>[key,Object.fromEntries(byValue)])), accounts,categories,tags }
 }
 
-export function draftRows(db: D1Database, id: string, page = 1) {
-  return rows<DraftRow>(db, 'SELECT position,cells FROM import_rows WHERE import_id = ? ORDER BY position LIMIT 20 OFFSET ?', id, (page - 1) * 20)
+async function importAccountId(db: D1Database, value: unknown) {
+  const account = optional(value,'Account',64)
+  if (account && !await first(db,'SELECT id FROM visible_accounts WHERE id=? AND family_id=(SELECT family_id FROM family_preferences WHERE id=1)',account))
+    throw new InputError('Account not found.',404)
+  return account
 }
 
-export function importMapKey(field: string, value: string) {
-  const encoded = [...new TextEncoder().encode(value)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
-  return `resource_${field}_${encoded}`
+export function importUploadComplete(record: ImportRow, mapping = JSON.parse(record.mapping)) {
+  const expected = mapping.__upload?.expectedRows
+  return record.row_count > 0 && (expected == null || record.row_count === expected)
 }
 
-function mappedResource(resources: Record<string, Record<string, string>>, field: string, value: string | undefined) {
-  if (!value) return undefined
-  const prefix = `resource_${field}_`
-  return resources[field]?.[importMapKey(field, value).slice(prefix.length)]
+export function importConfigured(record: ImportRow, mapping = JSON.parse(record.mapping)) {
+  return importUploadComplete(record,mapping) && !mapping.__templatePending && mandatory[record.kind].every((field)=>typeof mapping[field]==='number')
 }
 
-export async function createImport(db: D1Database, owner: string, kind: ImportKind) {
+export async function createImport(db: D1Database, owner: string, kind: ImportKind, accountInput?: unknown) {
   const id = crypto.randomUUID()
-  await sql(db, "INSERT INTO imports(id,owner_id,kind,filename,headers) VALUES (?,?,?,?, '[]')", id, owner, kind, 'import.csv').run()
+  const [account,preferences] = await Promise.all([importAccountId(db,accountInput),
+    first<{date_format:string}>(db,'SELECT date_format FROM family_preferences WHERE id=1')])
+  const dateFormat = kind === 'mint' ? '%m/%d/%Y' : preferences?.date_format ?? '%m-%d-%Y'
+  await sql(db, "INSERT INTO imports(id,owner_id,kind,filename,headers,account_id,mapping) VALUES (?,?,?,?,'[]',?,?)",
+    id,owner,kind,'import.csv',account,JSON.stringify({__configuration:{dateFormat}})).run()
   return id
 }
 
 export async function configureImport(db: D1Database, id: string, data: Input) {
   const record = await getImport(db, id)
-  if (record.status !== 'draft') throw new InputError('This import is not a draft.', 409)
+  if (!importEditable(record)) throw new InputError('This import cannot be edited while processing or after completion.',409)
   const headers = JSON.parse(record.headers) as string[]
   const mapping = JSON.parse(record.mapping) as Record<string, any>
+  if (!importUploadComplete(record,mapping)) throw new InputError('Finish uploading the CSV before configuring the import.',409)
   for (const field of fieldsByKind[record.kind]) {
-    const value = data['map_' + field]
+    const label = data[`import[${field}_col_label]`]
+    const value = data['map_' + field] ?? (label === undefined || label === '' ? label : headers.indexOf(String(label)))
     if (value === undefined) continue
     if (value === '') { delete mapping[field]; continue }
     const index = Number(value)
-    if (!Number.isInteger(index) || !headers[index]) throw new InputError('Select a valid CSV column.')
+    if (!Number.isInteger(index) || index < 0 || index >= headers.length) throw new InputError('Select a valid CSV column.')
     mapping[field] = index
   }
   for (const field of mandatory[record.kind]) if (!(field in mapping)) throw new InputError('Select a column for ' + field + '.')
-  const account = optional(data.account_id, 'Account', 64)
-  if (['transactions', 'mint', 'trades'].includes(record.kind) && !account && !('account' in mapping))
-    throw new InputError('Select an account or map an account column.')
-  if (account && !await first(db, 'SELECT id FROM visible_accounts WHERE id=?', account)) throw new InputError('Account not found.', 404)
+  const accountValue = data.account_id ?? data['import[account_id]']
+  const account = accountValue === undefined ? record.account_id : await importAccountId(db,accountValue)
+  const option = (key: string) => data[key] ?? data[`import[${key}]`]
   const prior=mapping.__configuration??{}
   const configuration={
-    dateFormat:data.date_format??prior.dateFormat??(await first<{date_format:string}>(db,'SELECT date_format FROM family_preferences WHERE id=1'))?.date_format??'%m-%d-%Y',
-    numberFormat:data.number_format??prior.numberFormat??'1,234.56',
-    signageConvention:data.signage_convention??prior.signageConvention??'inflows_positive',
-    amountTypeStrategy:record.kind==='transactions'?data.amount_type_strategy??prior.amountTypeStrategy??'signed_amount':'signed_amount',
-    amountTypeInflowValue:data.amount_type_inflow_value??prior.amountTypeInflowValue??'',
+    dateFormat:option('date_format')??prior.dateFormat??(await first<{date_format:string}>(db,'SELECT date_format FROM family_preferences WHERE id=1'))?.date_format??'%m-%d-%Y',
+    numberFormat:option('number_format')??prior.numberFormat??'1,234.56',
+    signageConvention:option('signage_convention')??prior.signageConvention??'inflows_positive',
+    amountTypeStrategy:record.kind==='transactions'?option('amount_type_strategy')??prior.amountTypeStrategy??'signed_amount':'signed_amount',
+    amountTypeInflowValue:option('amount_type_inflow_value')??prior.amountTypeInflowValue??'',
   }
   if(!csvDateFormats.some(([,format])=>format===configuration.dateFormat)) throw new InputError('Select a valid date format.')
   if(!['1,234.56','1.234,56','1 234,56','1,234'].includes(String(configuration.numberFormat))) throw new InputError('Select a valid number format.')
-  if(['transactions','mint','trades'].includes(record.kind)&&!['inflows_positive','inflows_negative'].includes(String(configuration.signageConvention)))
-    throw new InputError('Select a valid amount type.')
   if(record.kind==='transactions'&&!['signed_amount','custom_column'].includes(String(configuration.amountTypeStrategy)))
     throw new InputError('Select a valid amount type strategy.')
-  if(record.kind==='transactions'&&configuration.amountTypeStrategy==='custom_column') {
-    if(!('entity_type' in mapping)||!configuration.amountTypeInflowValue) throw new InputError('Choose an amount type column and income value.')
-    const values=await importValues(db,{...record,mapping:JSON.stringify(mapping)})
-    if(!values.values.entity_type?.includes(String(configuration.amountTypeInflowValue)))
-      throw new InputError('Select an income value found in the mapped CSV column.')
+  if (configuration.amountTypeStrategy === 'custom_column') {
+    await validateImportInflowValue(db,record,mapping.entity_type,configuration.amountTypeInflowValue)
+    configuration.signageConvention = prior.signageConvention || 'inflows_positive'
+  } else if (record.kind !== 'accounts' && !['inflows_positive','inflows_negative'].includes(configuration.signageConvention)) {
+    throw new InputError('Select a valid amount type.')
   }
   mapping.__configuration=configuration
-  await sql(db, "UPDATE imports SET mapping=?,account_id=? WHERE id=? AND status='draft'",
-    JSON.stringify(mapping), account, id).run()
+  delete mapping.__resources
+  delete mapping.__templatePending
+  const payload = JSON.stringify(mapping)
+  const [saved] = await db.batch([
+    sql(db, `UPDATE imports SET mapping=?,account_id=? WHERE id=? AND ${editableImportStatus} AND mapping=? AND account_id IS ? AND headers=? RETURNING id`,
+      payload,account,id,record.mapping,record.account_id,record.headers),
+    sql(db, `UPDATE import_rows SET edits='{}' WHERE import_id=? AND edits<>'{}' AND EXISTS(
+      SELECT 1 FROM imports WHERE id=? AND ${editableImportStatus} AND mapping=? AND account_id IS ?)`,id,id,payload,account),
+  ])
+  if (!saved.results.length) throw new InputError('The import changed while saving the configuration. Try again.',409)
 }
 
-export async function setImportFile(db: D1Database, id: string, input: Input) {
+const maxCsvRows = 10000
+
+export async function setImportFile(db: D1Database, id: string, input: Input, completeRows?: string[][]) {
+  const record = await getImport(db,id)
+  if (record.status !== 'draft') throw new InputError('This import is not a draft.',409)
   const headers = csvHeaders(input.headers)
-  await db.batch([
-    sql(db, "DELETE FROM import_rows WHERE import_id=? AND EXISTS(SELECT 1 FROM imports WHERE id=? AND status='draft')", id, id),
-    sql(db, "UPDATE imports SET filename=?,headers=?,row_count=0,mapping='{}' WHERE id=? AND status='draft'",
-      required(input.filename, 'Filename'), JSON.stringify(headers), id),
-  ])
+  const previous = JSON.parse(record.mapping)
+  const expected = completeRows?.length ?? input.expectedRows
+  if (expected !== undefined && (typeof expected !== 'number' || !Number.isInteger(expected) || expected < 1 || expected > maxCsvRows))
+    throw new InputError(`CSV must contain between 1 and ${maxCsvRows} rows.`)
+  const separator = input.separator ?? previous.__upload?.separator ?? ','
+  if (separator !== ',' && separator !== ';') throw new InputError('Select a valid CSV separator.')
+  const account = input.accountId === undefined ? record.account_id : await importAccountId(db,input.accountId)
+  const uploadId = crypto.randomUUID()
+  const mapping = JSON.stringify({__configuration:previous.__configuration, __upload:{ id:uploadId, separator, expectedRows:expected }})
+  const statements = [
+    sql(db, `UPDATE imports SET filename=?,headers=?,account_id=?,row_count=?,mapping=?
+      WHERE id=? AND status='draft' AND mapping=? AND account_id IS ? RETURNING id`,
+      required(input.filename,'Filename'),JSON.stringify(headers),account,completeRows?.length ?? 0,mapping,id,record.mapping,record.account_id),
+    sql(db, `DELETE FROM import_rows WHERE import_id=? AND EXISTS(SELECT 1 FROM imports WHERE id=? AND mapping=? AND status='draft')`,id,id,mapping),
+  ]
+  if (completeRows) {
+    const encoder = new TextEncoder()
+    for (let start=0; start<completeRows.length;) {
+      let end = start, bytes = 0
+      while (end < completeRows.length) {
+        const size = encoder.encode(JSON.stringify(completeRows[end])).byteLength + 40
+        if (end > start && bytes + size > 80_000) break
+        bytes += size
+        end++
+      }
+      statements.push(insertDraftRows(db,id,draftBatch(start+1,completeRows.slice(start,end),headers.length),mapping))
+      start = end
+    }
+  }
+  const [saved] = await db.batch(statements)
+  if (!saved.results.length) throw new InputError('The import changed while uploading the CSV. Try again.',409)
+  return uploadId
 }
 
 export async function createDraft(db: D1Database, owner: string, input: Input) {
@@ -175,40 +221,70 @@ function csvHeaders(value: unknown): string[] {
   return value as string[]
 }
 
-export async function appendDraft(db: D1Database, id: string, input: Input) {
-  const record = await getImport(db, id)
-  if (record.status !== 'draft') throw new InputError('This import is not a draft.', 409)
-  const start = Number(input.start)
-  if (!Number.isInteger(start) || start < 1 || !Array.isArray(input.rows) || !input.rows.length ||
-    input.rows.length > 50)
-    throw new InputError('CSV batch is invalid.')
-  const headerCount = JSON.parse(record.headers).length
-  const normalized = input.rows.map((cells, index) => {
+function draftBatch(start: number, lines: unknown[], headerCount: number) {
+  const batch = lines.map((cells,index) => {
     if (!Array.isArray(cells) || cells.some((value) => typeof value !== 'string'))
-      throw new InputError(`Row ${start + index} has invalid data or the wrong number of columns.`)
-    // Rails' CSV parser allows short and long rows. Named column lookups return
-    // nil for missing cells and ignore values beyond the header list.
-    return { position: start + index, cells: Array.from({ length: headerCount }, (_, column) => cells[column] ?? '') }
+      throw new InputError(`Row ${start+index} has invalid data or the wrong number of columns.`)
+    return { position:start+index, cells:Array.from({length:headerCount},(_,column)=>cells[column] ?? '') }
   })
-  const serialized = JSON.stringify(normalized)
-  if (new TextEncoder().encode(serialized).byteLength > 350_000)
-    throw new InputError('CSV batch is too large.', 413)
-  await db.batch([
-    sql(db, `INSERT INTO import_rows(import_id,position,cells)
-      SELECT ?,json_extract(value,'$.position'),json_extract(value,'$.cells') FROM json_each(?)
-      WHERE EXISTS(SELECT 1 FROM imports WHERE id = ? AND status = 'draft')
-      ON CONFLICT(import_id,position) DO UPDATE SET cells = excluded.cells`, id, serialized, id),
-    sql(db, 'UPDATE imports SET row_count = (SELECT COUNT(*) FROM import_rows WHERE import_id = ?) WHERE id = ? AND status = ?', id, id, 'draft'),
+  const serialized = JSON.stringify(batch)
+  if (new TextEncoder().encode(serialized).byteLength > 350_000) throw new InputError('CSV batch is too large.',413)
+  return serialized
+}
+
+function insertDraftRows(db: D1Database, id: string, batch: string, mapping: string) {
+  return sql(db, `INSERT INTO import_rows(import_id,position,cells)
+    SELECT ?,json_extract(value,'$.position'),json_extract(value,'$.cells') FROM json_each(?)
+    WHERE EXISTS(SELECT 1 FROM imports WHERE id=? AND status='draft' AND mapping=?)
+    ON CONFLICT(import_id,position) DO UPDATE SET cells=excluded.cells`,id,batch,id,mapping)
+}
+
+export async function appendDraft(db: D1Database, id: string, input: Input) {
+  const record = await getImport(db,id)
+  if (record.status !== 'draft') throw new InputError('This import is not a draft.',409)
+  const start = Number(input.start)
+  if (!Number.isInteger(start) || start < 1 || !Array.isArray(input.rows) || !input.rows.length || input.rows.length > 50)
+    throw new InputError('CSV batch is invalid.')
+  const upload = JSON.parse(record.mapping).__upload
+  if (upload?.expectedRows && input.uploadId !== upload.id) throw new InputError('This CSV upload was replaced. Restart the upload.',409)
+  const limit = upload?.expectedRows ?? maxCsvRows
+  if (start + input.rows.length - 1 > limit) throw new InputError(`CSV exceeds the maximum row count of ${limit}.`)
+  const serialized = draftBatch(start,input.rows,JSON.parse(record.headers).length)
+  const [, updated] = await db.batch([
+    insertDraftRows(db,id,serialized,record.mapping),
+    sql(db,`UPDATE imports SET row_count=(SELECT COUNT(*) FROM import_rows WHERE import_id=?)
+      WHERE id=? AND status='draft' AND mapping=? RETURNING id`,id,id,record.mapping),
   ])
+  if (!updated.results.length) throw new InputError('The import changed while saving these rows.',409)
 }
 
 export async function setDraftRow(db: D1Database, id: string, position: number, data: Input) {
   const record = await getImport(db, id)
-  const existing = await first<DraftRow>(db, 'SELECT * FROM import_rows WHERE import_id = ? AND position = ?', id, position)
-  if (!existing) throw new InputError('Row not found.', 404)
+  if (!importEditable(record)) throw new InputError('This import cannot be edited while processing or after completion.',409)
   const length = JSON.parse(record.headers).length
-  const cells=JSON.parse(existing.cells) as string[]
-  return appendDraft(db, id, { start: position, rows: [Array.from({ length }, (_, index) => data['cell_' + index] ?? cells[index] ?? '')] })
+  const edits: Record<string,string> = {}
+  const raw: Record<string,string> = {}
+  for (const [key, value] of Object.entries(data)) {
+    const logical = /^import_row\[([a-z_]+)\]$/.exec(key)?.[1]
+    const column = /^cell_(\d+)$/.exec(key)?.[1]
+    if (logical && fieldsByKind[record.kind].includes(logical)) edits[logical] = requiredEditValue(value)
+    if (column && Number(column) < length) raw[Number(column)] = requiredEditValue(value)
+  }
+  const saved = await sql(db, `UPDATE import_rows SET edits=json_patch(edits,?),
+    cells=CASE WHEN ?='{}' THEN cells ELSE (
+      SELECT json_group_array(COALESCE(patch.value,cell.value) ORDER BY CAST(cell.key AS INTEGER))
+      FROM json_each(import_rows.cells) cell LEFT JOIN json_each(?) patch ON patch.key=CAST(cell.key AS TEXT)
+    ) END
+    WHERE import_id=? AND position=? AND EXISTS(SELECT 1 FROM imports WHERE id=? AND ${editableImportStatus} AND mapping=? AND account_id IS ?)
+    RETURNING position`, JSON.stringify(edits), JSON.stringify(raw), JSON.stringify(raw), id, position, id, record.mapping, record.account_id).first()
+  if (saved) return
+  if (!await first(db,'SELECT position FROM import_rows WHERE import_id=? AND position=?',id,position)) throw new InputError('Row not found.', 404)
+  throw new InputError('The import changed while saving this row. Reload the Clean step and try again.', 409)
+}
+
+function requiredEditValue(value: unknown) {
+  if (typeof value !== 'string') throw new InputError('Enter a single value for each field.')
+  return value
 }
 
 async function enqueue(env: Bindings, id: string) {
@@ -218,9 +294,10 @@ async function enqueue(env: Bindings, id: string) {
   }
 }
 
-function newRuleSyncJob(db:D1Database,ref:string) {
+function newRuleSyncJob(db:D1Database,ref:string,guard?:{query:string;args:string[]}) {
   const id=crypto.randomUUID()
-  return {id,statement:sql(db,"INSERT INTO jobs(id,kind,ref,payload) VALUES (?,'rebuild',?,'{\"kind\":\"rule_sync\"}')",id,ref)}
+  return {id,statement:sql(db,`INSERT INTO jobs(id,kind,ref,payload) SELECT ?,'rebuild',?,'{"kind":"rule_sync"}'
+    ${guard ? `WHERE EXISTS(${guard.query})` : ''}`,id,ref,...(guard?.args ?? []))}
 }
 
 function newRuleJob(db:D1Database,rule:Rule) {
@@ -266,29 +343,24 @@ export async function submitImport(env: Bindings, id: string, data: Input) {
   const db = env.DB
   const record = await getImport(db, id)
   if(record.status==='failed'&&record.failure_kind==='revert') throw new InputError('Retry the revert operation for this import.')
-  if (!['draft', 'failed'].includes(record.status) || !record.row_count)
+  if (!['draft', 'failed'].includes(record.status) || !importUploadComplete(record))
     throw new InputError('A draft with data is required to start an import.', 409)
   if (record.row_count > (record.kind==='accounts'?50:10000)) throw new InputError(`This import exceeds the maximum row count of ${record.kind==='accounts'?50:10000}.`)
   const headers = JSON.parse(record.headers) as string[]
   const mapping = JSON.parse(record.mapping) as Record<string,any>
+  if (mapping.__templatePending) throw new InputError('Apply the configuration before publishing this import.',409)
   for (const field of fieldsByKind[record.kind]) {
     const value = data['map_' + field]
     if (value === undefined) continue
     if (value === '') { delete mapping[field]; continue }
     const index = Number(value)
-    if (!Number.isInteger(index) || !headers[index]) throw new InputError('Select a valid CSV column.')
+    if (!Number.isInteger(index) || index < 0 || index >= headers.length) throw new InputError('Select a valid CSV column.')
     mapping[field] = index
   }
   for (const field of mandatory[record.kind]) if (!(field in mapping)) throw new InputError('Select a column for ' + field + '.')
   const account = data.account_id === undefined ? record.account_id : optional(data.account_id, 'Account', 64)
-  if (['transactions', 'mint', 'trades'].includes(record.kind) && !account && !('account' in mapping))
-    throw new InputError('Select an account or map the account column.')
-  if (account && !await first(db, 'SELECT id FROM visible_accounts WHERE id = ?', account))
+  if (account && !await first(db, 'SELECT id FROM visible_accounts WHERE id=? AND family_id=(SELECT family_id FROM family_preferences WHERE id=1)', account))
     throw new InputError('Account not found.', 404)
-  const resourceFields = ['category','tags','account','entity_type']
-  const resources = Object.fromEntries(resourceFields.map((field) => [field,Object.fromEntries(Object.entries(data)
-    .filter(([key,value]) => key.startsWith('resource_'+field+'_') && typeof value === 'string')
-    .map(([key,value]) => [key.slice(('resource_'+field+'_').length),value]))]))
   const configuration = {
     numberFormat: data.number_format ?? mapping.__configuration?.numberFormat ?? mapping.__number_format ?? '1,234.56',
     dateFormat: data.date_format ?? mapping.__configuration?.dateFormat ?? mapping.__date_format ??
@@ -302,32 +374,50 @@ export async function submitImport(env: Bindings, id: string, data: Input) {
   if (!['1,234.56','1.234,56','1 234,56','1,234'].includes(String(configuration.numberFormat)))
     throw new InputError('Select a valid number format.')
   if (!csvDateFormats.some(([,format]) => format === configuration.dateFormat)) throw new InputError('Select a valid date format.')
-  if (!['inflows_positive','inflows_negative'].includes(String(configuration.signageConvention))) throw new InputError('Select a valid amount type.')
   if (record.kind === 'transactions' && !['signed_amount','custom_column'].includes(String(configuration.amountTypeStrategy)))
     throw new InputError('Select a valid amount type strategy.')
-  if (record.kind === 'transactions' && configuration.amountTypeStrategy === 'custom_column' &&
-      (!('entity_type' in mapping) || !configuration.amountTypeInflowValue))
-    throw new InputError('Choose an amount type column and income value.')
-  if (record.kind === 'transactions' && configuration.amountTypeStrategy === 'custom_column') {
-    const values = await importValues(db,{...record,mapping:JSON.stringify(mapping)})
-    if (!values.values.entity_type?.includes(String(configuration.amountTypeInflowValue)))
-      throw new InputError('Select an income value found in the mapped CSV column.')
+  if (configuration.amountTypeStrategy === 'custom_column') {
+    await validateImportInflowValue(db,record,mapping.entity_type,configuration.amountTypeInflowValue)
+    configuration.signageConvention = mapping.__configuration?.signageConvention || 'inflows_positive'
+  } else if (record.kind !== 'accounts' && !['inflows_positive','inflows_negative'].includes(configuration.signageConvention)) {
+    throw new InputError('Select a valid amount type.')
+  }
+  mapping.__configuration = configuration
+  const draft = {...record,account_id:account,mapping:JSON.stringify(mapping)}
+  const validation = await inspectImportRows(db,draft,1,true)
+  if (validation.invalidCount) throw new InputError(`Fix ${validation.invalidCount} invalid CSV rows in Clean before confirming.`)
+  const values = await importValues(db,draft)
+  const choices: MappingChoices = {}
+  for (const field of mappingFields(draft)) {
+    const prefix = `resource_${field}_`
+    choices[field] = { ...mapping.__resources?.[field], ...Object.fromEntries(Object.entries(data)
+      .filter(([key,value]) => key.startsWith(prefix) && typeof value === 'string')
+      .map(([key,value]) => [key.slice(prefix.length),normalizeMappingChoice(field,String(value))])) }
+  }
+  const resources: MappingChoices = {}
+  for (const step of importMappingSteps(draft,values,choices)) {
+    const invalid = step.rows.find((row) => !row.valid)
+    if (invalid) throw new InputError(`Select a valid ${step.label.toLowerCase()} for ${invalid.key || 'unassigned rows'}.`)
+    resources[step.field] = Object.assign({},...step.rows.map((row) => mappingPatch(step.field,row.key,row.value)[step.field]))
   }
   mapping.__resources = resources
-  mapping.__configuration = configuration
-  const validation=await inspectImportRows(db,{...record,mapping:JSON.stringify(mapping)},1,true)
-  if(validation.invalidCount) throw new InputError(`Fix ${validation.invalidCount} invalid CSV rows in Clean before confirming.`)
   const jobId = crypto.randomUUID()
-  await db.batch([
-    sql(db, 'DELETE FROM entries WHERE import_id = ? AND EXISTS(SELECT 1 FROM imports WHERE id = ? AND status = ?)', id, id, 'failed'),
-    sql(db, 'DELETE FROM accounts WHERE import_id = ? AND EXISTS(SELECT 1 FROM imports WHERE id = ? AND status = ?)', id, id, 'failed'),
-    sql(db, 'DELETE FROM import_rates WHERE import_id = ? AND EXISTS(SELECT 1 FROM imports WHERE id = ? AND status = ?)', id, id, 'failed'),
-    sql(db, 'DELETE FROM import_prices WHERE import_id = ? AND EXISTS(SELECT 1 FROM imports WHERE id = ? AND status = ?)', id, id, 'failed'),
-    sql(db, `INSERT INTO jobs(id,kind,ref,payload) SELECT ?,'import',id,? FROM imports WHERE id=? AND status IN ('draft','failed')`,
-      jobId, JSON.stringify(configuration), id),
+  const cleanupAllowed = "SELECT 1 FROM jobs j JOIN imports i ON i.id=j.ref WHERE j.id=? AND i.status='failed'"
+  const transfers = record.status === 'failed' ? await unlinkImportTransfers(db,id,cleanupAllowed,jobId) : []
+  const cleanup = 'WHERE import_id=? AND EXISTS(SELECT 1 FROM imports WHERE id=? AND status=\'failed\') AND EXISTS(SELECT 1 FROM jobs WHERE id=?)'
+  const [queued] = await db.batch([
+    sql(db, `INSERT INTO jobs(id,kind,ref,payload) SELECT ?,'import',id,? FROM imports i
+      WHERE id=? AND ${editableImportStatus} AND mapping=? AND account_id IS ? AND NOT ${importDependencies} RETURNING id`,
+      jobId, JSON.stringify(configuration), id, record.mapping, record.account_id),
+    ...transfers,
+    sql(db, 'DELETE FROM entries ' + cleanup, id, id, jobId),
+    sql(db, 'DELETE FROM accounts ' + cleanup, id, id, jobId),
+    sql(db, 'DELETE FROM import_rates ' + cleanup, id, id, jobId),
+    sql(db, 'DELETE FROM import_prices ' + cleanup, id, id, jobId),
     sql(db, `UPDATE imports SET mapping=?,account_id=?,status='processing',failure_kind=NULL,processed=0,error=NULL
       WHERE id=? AND EXISTS(SELECT 1 FROM jobs WHERE id=?)`, JSON.stringify(mapping), account, id, jobId),
   ])
+  if (!queued.results.length) throw new InputError('The import changed while publishing. Review the mappings and try again.',409)
   await enqueue(env, jobId)
 }
 
@@ -337,14 +427,16 @@ export async function revertImport(env: Bindings, id: string) {
   const record = await getImport(db, id)
   const retrying=record.status==='failed'&&record.failure_kind==='revert'
   if (record.status !== 'complete'&&!retrying) throw new InputError('Only completed or failed reverts can be reverted.', 409)
-  if (record.kind === 'accounts' && await first(db, `SELECT e.id FROM entries e JOIN accounts a ON a.id=e.account_id
-    WHERE a.import_id=? AND e.import_id IS NOT ? LIMIT 1`, id, id))
-    throw new InputError('Imported accounts have other transactions. Move or delete them before reverting this import.', 409)
-  await db.batch([
-    sql(db, "INSERT INTO jobs(id,kind,ref) SELECT ?,'revert',id FROM imports WHERE id=? AND (status='complete' OR (status='failed' AND failure_kind='revert'))", jobId, id),
-    sql(db, "UPDATE imports SET status='reverting',failure_kind=NULL WHERE id=? AND EXISTS(SELECT 1 FROM jobs WHERE id=?)", id, jobId),
+  const [queued] = await db.batch([
+    sql(db, `INSERT INTO jobs(id,kind,ref) SELECT ?,'revert',i.id FROM imports i WHERE i.id=?
+      AND (i.status='complete' OR (i.status='failed' AND i.failure_kind='revert')) AND NOT ${importDependencies} RETURNING id`,jobId,id),
+    sql(db, "UPDATE imports SET status='reverting',failure_kind=NULL,error=NULL WHERE id=? AND EXISTS(SELECT 1 FROM jobs WHERE id=?)", id, jobId),
     touchLedger(db),
   ])
+  if (!queued.results.length) {
+    if (await first(db,`SELECT i.id FROM imports i WHERE i.id=? AND ${importDependencies}`,id)) throw new InputError(importRemovalBlocked,409)
+    throw new InputError('The import changed while scheduling its revert.',409)
+  }
   await enqueue(env, jobId)
 }
 
@@ -383,67 +475,66 @@ export function importDate(raw: unknown, format='%m/%d/%Y',current=today()) {
   return validateImportDate(date(`${values.year}-${values.month.padStart(2,'0')}-${values.day.trim().padStart(2,'0')}`),current)
 }
 
-function importAmount(value: unknown, format: string, label?: string, scale = 4) {
-  if (typeof value !== 'string') return decimal(value, label, scale)
-  const cleaned = value.trim().replace(/[^\d,.-]/g,'')
-  const normalized = format === '1.234,56' ? cleaned.replaceAll('.','').replace(',','.')
-    : format === '1 234,56' ? value.trim().replace(/[^\d,.-]/g,'').replaceAll(',','.')
-    : format === '1,234' ? value.trim().replace(/[^\d,-]/g,'').replaceAll(',','')
-    : cleaned.replaceAll(',','')
-  return decimal(normalized, label, scale)
+export type ValidatedImportDraftRow = DraftRow & {
+  values: Record<string,string>; errors: string[]; fieldErrors: Record<string,string>
+}
+export type ImportValidationPage = {
+  rows: ValidatedImportDraftRow[]; invalidCount: number; totalPages: number; page: number; perPage: number
 }
 
-export type ValidatedImportDraftRow=DraftRow&{errors:string[]}
-export type ImportValidationPage={rows:ValidatedImportDraftRow[];invalidCount:number;totalPages:number}
-
-function importRowErrors(record:ImportRow,cells:string[],current=today()) {
-  const mapping=JSON.parse(record.mapping) as Record<string,any>
-  const configuration=mapping.__configuration??{}
-  const value=(field:string)=>typeof mapping[field]==='number'?(cells[mapping[field]]??'').trim():''
-  const errors:string[]=[]
-  for(const field of mandatory[record.kind]) if(!value(field)) errors.push(`${field} is required.`)
-  if(record.kind!=='accounts'&&value('date')) {
+function validateDraftRow(record: ImportRow, row: DraftRow, mapping: Record<string,any>, current: string, defaultCurrency: string): ValidatedImportDraftRow {
+  const configuration = mapping.__configuration ?? {}
+  const values = importRowValues(row,record.kind,mapping,String(configuration.numberFormat ?? '1,234.56'),defaultCurrency)
+  const value = (key: string) => values[key]?.trim() ?? ''
+  const fieldErrors: Record<string,string> = {}
+  for (const field of mandatory[record.kind]) if (!value(field)) fieldErrors[field] = `${field} is required.`
+  if (record.kind !== 'accounts' && value('date')) {
     try { importDate(value('date'),String(configuration.dateFormat??'%m-%d-%Y'),current) }
-    catch(error) { errors.push(error instanceof Error?error.message:'Date is invalid.') }
+    catch (error) { fieldErrors.date = error instanceof InputError ? error.message : 'Date is invalid.' }
   }
-  if(record.kind==='transactions'||record.kind==='mint'||record.kind==='accounts') {
-    if(value('amount')) try { importAmount(value('amount'),String(configuration.numberFormat??'1,234.56'),'Amount') }
-    catch(error) { errors.push(error instanceof Error?error.message:'Amount is invalid.') }
+  for (const [field,label] of record.kind === 'trades' ? [['qty','Quantity'],['price','Price']] : [['amount','Amount']]) {
+    if (!value(field)) continue
+    try { decimal(value(field),label) }
+    catch (error) { fieldErrors[field] = error instanceof InputError ? error.message : `${label} is invalid.` }
   }
-  if(record.kind==='trades') {
-    try {
-      if(value('qty')) importAmount(value('qty'),String(configuration.numberFormat??'1,234.56'),'Quantity')
-      if(value('price')) importAmount(value('price'),String(configuration.numberFormat??'1,234.56'),'Price')
-    } catch(error) { errors.push(error instanceof Error?error.message:'Trade quantity or price is invalid.') }
-  }
-  if(value('currency')) {
-    try { currency(value('currency')) }
-    catch(error) { errors.push(error instanceof Error?error.message:'Currency is invalid.') }
-  }
-  return [...new Set(errors)]
+  try { currency(value('currency')) }
+  catch (error) { fieldErrors.currency = error instanceof InputError ? error.message : 'Currency is invalid.' }
+  return { ...row, values, fieldErrors, errors:Object.values(fieldErrors) }
 }
 
-export async function inspectImportRows(db:D1Database,record:ImportRow,page=1,errorsOnly=false):Promise<ImportValidationPage> {
-  const current=await familyToday(db)
-  const pageSize=20,offset=(page-1)*pageSize
-  const preview=errorsOnly?[]:await draftRows(db,record.id,page)
-  const previewPositions=new Set(preview.map(({position})=>position))
-  const visible:ValidatedImportDraftRow[]=[]
-  let invalidCount=0,cursor=0
-  for(;;) {
-    const batch=await rows<DraftRow>(db,'SELECT position,cells FROM import_rows WHERE import_id=? AND position>? ORDER BY position LIMIT 250',record.id,cursor)
-    for(const row of batch) {
-      const errors=importRowErrors(record,JSON.parse(row.cells) as string[],current)
-      if(errors.length) {
-        if(errorsOnly&&invalidCount>=offset&&invalidCount<offset+pageSize) visible.push({...row,errors})
-        else if(!errorsOnly&&previewPositions.has(row.position)) visible.push({...row,errors})
-        invalidCount++
-      } else if(!errorsOnly&&previewPositions.has(row.position)) visible.push({...row,errors:[]})
+export async function inspectImportRow(db: D1Database, record: ImportRow, position: number) {
+  const [row, current, defaultCurrency] = await Promise.all([
+    first<DraftRow>(db,'SELECT position,cells,edits FROM import_rows WHERE import_id=? AND position=?',record.id,position),
+    familyToday(db),familyCurrency(db),
+  ])
+  if (!row) throw new InputError('Row not found.',404)
+  return validateDraftRow(record,row,JSON.parse(record.mapping),current,defaultCurrency)
+}
+
+export async function inspectImportRows(db: D1Database, record: ImportRow, page=1, errorsOnly=false, perPage=10): Promise<ImportValidationPage> {
+  const [current,defaultCurrency] = await Promise.all([familyToday(db),familyCurrency(db)])
+  const mapping = JSON.parse(record.mapping) as Record<string,any>
+  const offset = (page - 1) * perPage
+  const visible: ValidatedImportDraftRow[] = []
+  let lastPage: ValidatedImportDraftRow[] = []
+  let invalidCount = 0, count = 0, cursor = 0
+  for (;;) {
+    const batch = await rows<DraftRow>(db,'SELECT position,cells,edits FROM import_rows WHERE import_id=? AND position>? ORDER BY position LIMIT 250',record.id,cursor)
+    for (const row of batch) {
+      const validation = validateDraftRow(record,row,mapping,current,defaultCurrency)
+      const invalid = validation.errors.length > 0
+      if (invalid) invalidCount++
+      if (errorsOnly && !invalid) continue
+      if (count >= offset && count < offset + perPage) visible.push(validation)
+      if (count % perPage === 0) lastPage = []
+      lastPage.push(validation)
+      count++
     }
-    if(batch.length<250) break
-    cursor=batch.at(-1)!.position
+    if (batch.length < 250) break
+    cursor = batch.at(-1)!.position
   }
-  return {rows:visible,invalidCount,totalPages:Math.max(1,Math.ceil((errorsOnly?invalidCount:record.row_count)/pageSize))}
+  const totalPages = Math.max(1, Math.ceil(count / perPage))
+  return { rows:page > totalPages ? lastPage : visible, invalidCount, totalPages, page:Math.min(page,totalPages), perPage }
 }
 
 async function importStep(env: Bindings, job: Job) {
@@ -452,7 +543,7 @@ async function importStep(env: Bindings, job: Job) {
   const timeZone=await familyTimeZone(db)
   const todayDate=today(timeZone)
   const chunk = await rows<DraftRow>(db,
-    'SELECT position,cells FROM import_rows WHERE import_id = ? AND position > ? ORDER BY position LIMIT 15', job.ref, Number(job.cursor || 0))
+    'SELECT position,cells,edits FROM import_rows WHERE import_id = ? AND position > ? ORDER BY position LIMIT 15', job.ref, Number(job.cursor || 0))
   if (!chunk.length) {
     if (record.kind === 'transactions' || record.kind === 'mint') await autoMatchImportedTransfers(db,record.id)
     const syncJob=await first(db,'SELECT id FROM rules WHERE active=1 LIMIT 1') ? newRuleSyncJob(db,'import:'+record.id) : undefined
@@ -464,31 +555,26 @@ async function importStep(env: Bindings, job: Job) {
     return false
   }
   const mapping = JSON.parse(record.mapping) as Record<string, any>
-  const columns = Object.fromEntries(Object.entries(mapping).filter(([,value]) => typeof value === 'number')) as Record<string,number>
   const configuration = job.payload ? JSON.parse(job.payload) : {}
   const resources = configuration.resources ?? mapping.__resources ?? {}
   const format = configuration.numberFormat ?? mapping.__configuration?.numberFormat ?? '1,234.56'
   const dateFormat = configuration.dateFormat ?? mapping.__configuration?.dateFormat ?? '%m-%d-%Y'
-      const [accounts, security, categories, merchants, availableTagList, preference] = await Promise.all([
-    allAccounts(db), rows<Security>(db, 'SELECT * FROM securities'),
-    rows<Category>(db, 'SELECT * FROM categories'), rows<Merchant>(db, 'SELECT * FROM merchants'), rows<{id:string;name:string;color:string}>(db,'SELECT id,name,color FROM tags'),
-    first<{currency:string}>(db,'SELECT currency FROM family_preferences WHERE id=1'),
+  const household = 'family_id=(SELECT family_id FROM family_preferences WHERE id=1)'
+  const [accounts, security, categories, merchants, availableTagList, defaultCurrency] = await Promise.all([
+    rows<Account>(db,`SELECT * FROM visible_accounts WHERE ${household} AND status IN ('active','draft')`), rows<Security>(db,'SELECT * FROM securities'),
+    rows<Category>(db,`SELECT * FROM categories WHERE ${household}`), rows<Merchant>(db,`SELECT * FROM merchants WHERE ${household}`),
+    rows<{id:string;name:string;color:string}>(db,`SELECT id,name,color FROM tags WHERE ${household}`), familyCurrency(db),
   ])
-  const defaultCurrency = preference?.currency ?? 'VND'
   const statements = chunk.flatMap((item) => {
     try {
-      const cells = JSON.parse(item.cells) as string[]
-      const data = Object.fromEntries(Object.entries(columns).map(([field, index]) => [field, cells[index]?.trim() || undefined]))
+      const data = importRowValues(item,record.kind,mapping,format,defaultCurrency)
       const id = record.id + ':' + item.position
       if (record.kind === 'accounts') {
         const selected = mappedResource(resources,'entity_type',data.entity_type) ?? ''
-        const accountableTypes: Record<string,string> = { Depository:'depository', Checking:'depository', Savings:'depository', Investment:'investment',
-          Property:'property', Vehicle:'vehicle', Crypto:'crypto', OtherAsset:'other_asset', CreditCard:'credit_card', 'Credit Card':'credit_card',
-          Loan:'loan', OtherLiability:'other_liability' }
-        const type = accountableTypes[selected] ?? selected
+        const type = normalizeMappingChoice('entity_type',selected)
         if (!['depository','investment','property','vehicle','crypto','other_asset','credit_card','loan','other_liability'].includes(type))
           throw new InputError('Select an accountable type for ' + (data.entity_type ?? 'this row') + '.')
-        const amount = importAmount(data.amount,format,'Balance')
+        const amount = decimal(data.amount,'Balance')
         const account = accountInput({ name:required(data.name,'Account name'),type,currency:data.currency ?? defaultCurrency,
           opening_balance:amount.toFixed(),opening_date:shiftDate(todayDate,-365*2) },undefined,timeZone)
         return [insertAccount(db,id,account,record.id),openingAnchorStatement(db,id,account,record.id)]
@@ -498,14 +584,16 @@ async function importStep(env: Bindings, job: Job) {
       let instrument = candidates.length === 1 ? candidates[0] : undefined
       const rowStatements: D1PreparedStatement[] = []
       let account = record.account_id ? accounts.find((a) => a.id === record.account_id) : undefined
-      const accountName = data.account?.trim()
-      if (!account && accountName) {
+      const accountName = data.account?.trim() ?? ''
+      if (!account && !record.account_id) {
         const selected = mappedResource(resources,'account',accountName)
         if (selected && selected !== '__new__') account = accounts.find((candidate) => candidate.id === selected)
-        if (!account) account = accounts.find((candidate) => candidate.name.toLowerCase() === accountName.toLowerCase())
-        if (!account && (selected === '__new__' || !selected)) {
+        if (accountName && (selected === '__new__' || selected === undefined)) {
+          account = accounts.find((candidate) => candidate.name.toLowerCase() === accountName.toLowerCase())
+        }
+        if (!account && accountName && (selected === '__new__' || selected === undefined)) {
           const id = record.id + ':account:' + Buffer.from(accountName).toString('hex')
-          const accountData=accountInput({ name:accountName,type:'depository',currency:currency(data.currency ?? defaultCurrency),opening_balance:'0',opening_date:shiftDate(todayDate,-365*2) },undefined,timeZone)
+          const accountData=accountInput({ name:accountName,type:'depository',currency:defaultCurrency,opening_balance:'0',opening_date:shiftDate(todayDate,-365*2) },undefined,timeZone)
           rowStatements.push(insertAccount(db,id,accountData,record.id))
           rowStatements.push(openingAnchorStatement(db,id,accountData,record.id))
           const importedAccount = { ...accountData, id, opening_balance:accountData.openingBalance, opening_date:accountData.openingDate } as unknown as Account
@@ -516,7 +604,6 @@ async function importStep(env: Bindings, job: Job) {
       if (!account) throw new InputError('Select or create an account for this row.')
       const day = importDate(data.date,dateFormat,todayDate)
       if (record.kind === 'trades') {
-        if (!['investment', 'crypto'].includes(account.type)) throw new InputError('Select an investment account.')
         if (candidates.length > 1) throw new InputError('More than one security has this ticker. Include its exchange code.')
         if (!instrument) {
           const ticker=required(data.ticker,'Ticker',36).toUpperCase()
@@ -527,34 +614,37 @@ async function importStep(env: Bindings, job: Job) {
             ON CONFLICT(ticker,exchange) DO NOTHING`,instrument.id,instrument.ticker,instrument.exchange,instrument.name,instrument.currency))
           security.push(instrument)
         }
-        const quantity = importAmount(data.qty, format, 'Quantity').times(configuration.signageConvention === 'inflows_positive' ? 1 : -1)
-        const price = importAmount(data.price, format, 'Price')
+        const quantity = decimal(data.qty, 'Quantity').times(configuration.signageConvention === 'inflows_positive' ? 1 : -1)
+        const price = decimal(data.price, 'Price')
         return [...rowStatements,insertEntry(db,id,{accountId:account.id,kind:'trade',date:day,name:data.name ?? instrument.ticker,currency:data.currency ?? defaultCurrency,
           amount:quantity.times(price).toFixed(),security:instrument.id,price:price.toFixed(),quantity:quantity.toFixed(),importId:record.id})]
       }
-      let amount = importAmount(data.amount, format)
-      if(record.kind==='mint') amount=amount.times(data.entity_type === 'credit' ? 1 : -1)
+      let amount = decimal(data.amount)
       if(configuration.amountTypeStrategy === 'custom_column') amount=amount.times(data.entity_type === configuration.amountTypeInflowValue ? -1 : 1)
       else amount=amount.times(configuration.signageConvention === 'inflows_positive' ? -1 : 1)
       const direction = amount.isNegative() ? 'income' : 'expense'
-      const selectedCategory=mappedResource(resources,'category',data.category)
+      const categoryName = data.category?.trim() ?? ''
+      const selectedCategory=mappedResource(resources,'category',categoryName)
       let category = selectedCategory && selectedCategory !== '__new__' ? categories.find((c)=>c.id===selectedCategory) : undefined
-      category = category ?? categories.find((c) => c.classification === direction && c.name.toLowerCase() === data.category?.toLowerCase())
-      if(!category && data.category && (selectedCategory==='__new__' || !selectedCategory)) {
-        const categoryId=record.id+':category:'+Buffer.from(data.category.toLowerCase()+direction).toString('hex')
-        category={id:categoryId,name:data.category,classification:direction,color:'#6578af',icon:'tag',parent_id:null}
-        rowStatements.push(sql(db,"INSERT INTO categories(id,name,classification,color,icon,created_at,updated_at) VALUES (?,?,?,'#6172f3','shapes',?,?) ON CONFLICT(name,classification) DO NOTHING",categoryId,data.category,direction,new Date().toISOString(),new Date().toISOString()))
+      const createCategory = selectedCategory === '__new__' || selectedCategory === undefined
+      if (!category && categoryName && createCategory) category = categories.find((c) => c.name.toLowerCase() === categoryName.toLowerCase())
+      if(!category && categoryName && createCategory) {
+        const categoryId=record.id+':category:'+Buffer.from(categoryName.toLowerCase()+direction).toString('hex')
+        category={id:categoryId,name:categoryName,classification:direction,color:'#6578af',icon:'tag',parent_id:null}
+        rowStatements.push(sql(db,"INSERT INTO categories(id,name,classification,color,icon,created_at,updated_at) VALUES (?,?,?,'#6172f3','shapes',?,?) ON CONFLICT(name,classification) DO NOTHING",categoryId,categoryName,direction,new Date().toISOString(),new Date().toISOString()))
         categories.push(category)
       }
       const merchant = merchants.find((m) => m.name.toLowerCase() === data.merchant?.toLowerCase())
       const name=(data.name ?? '').trim() || 'Imported item'
-      const tags=(data.tags ?? '').split('|').map((tag)=>tag.trim()).filter(Boolean)
+      const tags=importTags(data.tags)
       const tagIds: string[]=[]
       for(const rawTag of tags) {
         const selected=mappedResource(resources,'tags',rawTag)
-        const existing=selected && selected !== '__new__' ? availableTagList.find((item)=>item.id===selected) : availableTagList.find((item)=>item.name.toLowerCase()===rawTag.toLowerCase())
+        const createTag = selected === '__new__' || selected === undefined
+        const existing=selected && selected !== '__new__' ? availableTagList.find((item)=>item.id===selected) :
+          createTag && rawTag ? availableTagList.find((item)=>item.name.toLowerCase()===rawTag.toLowerCase()) : undefined
         if(existing) tagIds.push(existing.id)
-        else if(selected==='__new__' || !selected) {
+        else if(rawTag && createTag) {
           const tagId=record.id+':tag:'+Buffer.from(rawTag.toLowerCase()).toString('hex')
           rowStatements.push(sql(db,"INSERT INTO tags(id,name,color,created_at,updated_at) VALUES (?,?,?, ?,?) ON CONFLICT(name) DO NOTHING",tagId,rawTag,'#e99537',new Date().toISOString(),new Date().toISOString()))
           tagIds.push(tagId)
@@ -581,23 +671,25 @@ async function importStep(env: Bindings, job: Job) {
 }
 
 async function revertStep(env:Bindings, job: Job) {
-  const db=env.DB
-  const entries = await sql(db, 'DELETE FROM entries WHERE id IN (SELECT id FROM entries WHERE import_id = ? LIMIT 100)', job.ref).run()
-  if (entries.meta.changes > 0) {
-    await continueAt(db, job.id, '').run()
-    return true
+  const db = env.DB
+  const record = await getImport(db,job.ref)
+  if (record.status !== 'reverting') {
+    await complete(db,job.id).run()
+    return false
   }
-  const syncJob=await first(db,'SELECT id FROM rules WHERE active=1 LIMIT 1') ? newRuleSyncJob(db,'revert:'+job.ref) : undefined
-  await db.batch([
-    sql(db, 'DELETE FROM accounts WHERE import_id = ?', job.ref),
-    sql(db, 'DELETE FROM import_rates WHERE import_id = ?', job.ref),
-    sql(db, 'DELETE FROM import_prices WHERE import_id = ?', job.ref),
-    sql(db, "UPDATE imports SET status='draft',failure_kind=NULL,processed=0,error=NULL WHERE id=?", job.ref),
-    complete(db, job.id),
-    touchLedger(db),
-    ...(syncJob?[syncJob.statement]:[]),
+  const id = record.id
+  const allowed = `SELECT i.id FROM imports i WHERE i.id=? AND i.status='reverting' AND NOT ${importDependencies}`
+  const transfers = await unlinkImportTransfers(db,id,allowed,id)
+  const syncJob = await first(db,'SELECT id FROM rules WHERE active=1 LIMIT 1')
+    ? newRuleSyncJob(db,'revert:'+id,{query:allowed,args:[id]}) : undefined
+  const cleanup = [...transfers, ...['entries','accounts','import_rates','import_prices'].map((table)=>
+    sql(db,`DELETE FROM ${table} WHERE import_id IN (${allowed})`,id)), ...(syncJob ? [syncJob.statement] : [])]
+  const result = await db.batch([...cleanup,
+    sql(db,`UPDATE imports SET status='draft',failure_kind=NULL,processed=0,error=NULL WHERE id IN (${allowed}) RETURNING id`,id),
+    complete(db,job.id),touchLedger(db),
   ])
-  if(syncJob) await enqueue(env,syncJob.id)
+  if (!result[cleanup.length].results.length) throw new InputError(importRemovalBlocked,409)
+  if (syncJob) await enqueue(env,syncJob.id)
   return false
 }
 
@@ -713,8 +805,11 @@ export async function processJob(env: Bindings, id: string) {
       throw error
     }
     const patch = [sql(db, "UPDATE jobs SET state='failed',lease=0,error=? WHERE id=?", message, job.id)]
-    if (job.kind === 'import' || job.kind === 'revert')
-      patch.push(sql(db, "UPDATE imports SET status='failed',failure_kind=?,error=? WHERE id=?", job.kind, message, job.ref))
+    if (job.kind === 'import' || job.kind === 'revert') {
+      patch.push(sql(db, "UPDATE imports SET status='failed',failure_kind=?,error=? WHERE id=? AND status=?",
+        job.kind,message,job.ref,job.kind==='import' ? 'processing' : 'reverting'))
+      patch.push(touchLedger(db))
+    }
     if (job.kind === 'account_delete') {
       let previousStatus='active'
       try { previousStatus=String((JSON.parse(job.payload ?? '{}') as {previous_status?:string}).previous_status ?? 'active') } catch {}

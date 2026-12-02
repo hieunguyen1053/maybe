@@ -32,7 +32,7 @@ export function ActivityFeed({ account, entries, pagination, params, search, bal
           icon: 'credit-card' as const, frame: 'modal' }] : []),
       ]} />
     </div>
-    <form action={path} id="entries-search" method="get" data-controller="auto-submit-form" class="mb-4 flex gap-2">
+    <form action={path} id="entries-search" method="get" data-controller="auto-submit-form" data-turbo-action="replace" class="mb-4 flex gap-2">
       <input type="hidden" name="account_id" value={account.id} />
       {[...params].filter(([key]) => ['period', 'chart_view', 'tab', 'per_page'].includes(key))
         .map(([key, value]) => <input type="hidden" name={key} value={value} />)}
@@ -44,8 +44,8 @@ export function ActivityFeed({ account, entries, pagination, params, search, bal
     </form>
     {groups.length ? <>
       <div class="grid bg-container-inset rounded-xl grid-cols-12 items-center uppercase text-xs font-medium text-secondary px-5 py-3 mb-4">
-        <div class="pl-0.5 col-span-8 flex items-center gap-4"><input type="checkbox" class="checkbox checkbox--light"
-          data-action="bulk-select#togglePageSelection" /><span>Date</span></div>
+        <div class="pl-0.5 col-span-8 flex items-center gap-4"><input type="checkbox" class="checkbox checkbox--light" aria-label="Select all entries"
+          data-bulk-select-target="page" data-action="bulk-select#togglePageSelection" /><span>Date</span></div>
         <p class="col-span-4 justify-self-end">Amount</p>
       </div>
       <div class="space-y-4">{groups.map((group)=>{

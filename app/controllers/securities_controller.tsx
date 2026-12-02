@@ -1,8 +1,9 @@
 import { Hono } from 'hono'
 import { familyToday, rows, touchLedger } from '../models/application_record'
 import { form, redirect, render } from './application_controller'
-import { getSecurity, priceStatement, rateStatement, saveSecurity, type Entry, type Security } from '../models/ledger'
-import { formatMoney } from '../../lib/money'
+import { getSecurity, rateStatement, saveSecurity, type Entry, type Security } from '../models/ledger'
+import { priceStatement } from '../models/security'
+import { currencyOptions, formatMoney } from '../../lib/money'
 import type { Environment } from '../../config/worker_types'
 import { displayDate, Empty, Field, flowMoney, Heading, Panel, Select } from '../views/layouts/application'
 
@@ -32,7 +33,8 @@ securityRoutes.get('/investments', async (c) => {
     c.env.COMPUTE.getByName('report').report(),
     rows<Security>(db, 'SELECT * FROM securities ORDER BY ticker'),
     rows<{ date: string; from_currency: string; to_currency: string; rate: string }>(db, 'SELECT * FROM market_rates ORDER BY date DESC LIMIT 20'),
-    rows<{ ticker: string; date: string; price: string; currency: string }>(db, 'SELECT s.ticker,p.date,p.price,s.currency FROM market_prices p JOIN securities s ON s.id=p.security_id ORDER BY p.date DESC LIMIT 20'),
+    rows<{ ticker: string; date: string; price: string; currency: string }>(db, `SELECT s.ticker,p.date,p.price,p.currency FROM market_prices p
+      JOIN securities s ON s.id=p.security_id ORDER BY p.date DESC,s.ticker,p.quote_rank LIMIT 20`),
     rows<Entry & { ticker: string }>(db, "SELECT e.*,s.ticker FROM ledger e JOIN securities s ON s.id=e.security_id WHERE e.kind='trade' ORDER BY e.date DESC LIMIT 25"),
   ])
   return render(c, 'Investments', <>
@@ -50,14 +52,16 @@ securityRoutes.get('/investments', async (c) => {
     </Panel>
     <Panel title="Securities"><form method="post" action="/securities" class="grid gap-3 sm:grid-cols-5">
       <Field label="Ticker" name="ticker" required /><Field label="Exchange" name="exchange" /><Field label="Name" name="name" required />
-      <Field label="Currency" name="currency" value="VND" maxLength={3} required /><button class="button-secondary self-end">Add security</button>
+      <Field label="Default quote currency" name="currency" value="VND" maxLength={3} required /><button class="button-secondary self-end">Add security</button>
     </form>{!!securities.length && <ul class="mt-4 flex flex-wrap gap-3">
       {securities.map((s) => <li class="rounded-lg bg-container-inset px-3 py-2 text-sm"><a class="link" href={`/securities/${s.id}`}>{s.ticker}</a> · {s.name}</li>)}</ul>}</Panel>
     <div class="grid gap-4 xl:grid-cols-2">
       <Panel title="Security prices">{securities.length ? <form method="post" action="/security_prices" class="grid gap-3 sm:grid-cols-2">
         <Select name="security_id" label="Security" options={securities.map((s) => ({ value: s.id, label: s.ticker + ' · ' + s.name }))} required />
         <Field name="date" label="Date" type="date" value={todayDate} required />
-        <Field name="price" label="Price" inputMode="decimal" required /><button class="button-secondary self-end">Save price</button>
+        <Field name="price" label="Price" inputMode="decimal" required />
+        <Select name="currency" label="Quote currency" options={currencyOptions()} placeholder="Security currency" />
+        <div class="sm:col-span-2"><button class="button-secondary">Save price</button></div>
       </form> : <Empty>Add a security to enter prices.</Empty>}
       {!!markets.length && <ul class="mt-4 divide-y divide-gray-200">{markets.map((p) => <li class="flex justify-between gap-2 py-2 text-sm"><span>{displayDate(p.date)} · {p.ticker}</span><span>{formatMoney(p.price, p.currency)}</span></li>)}</ul>}</Panel>
       <Panel title="Exchange rates"><form method="post" action="/exchange_rates" class="grid gap-3 sm:grid-cols-2">
@@ -76,7 +80,7 @@ securityRoutes.get('/securities/:id', async (c) => {
   return render(c, security.ticker, <><Heading title={security.ticker} /><Panel>
     <form method="post" action={c.req.path} class="grid gap-3 sm:grid-cols-2">
       <Field label="Ticker" name="ticker" value={security.ticker} required /><Field label="Exchange" name="exchange" value={security.exchange} />
-      <Field label="Name" name="name" value={security.name} required /><Field label="Currency" name="currency" value={security.currency} maxLength={3} required />
+      <Field label="Name" name="name" value={security.name} required /><Field label="Default quote currency" name="currency" value={security.currency} maxLength={3} required />
       <div><button class="button">Save</button></div>
     </form></Panel></>)
 })
@@ -84,7 +88,7 @@ securityRoutes.post('/securities/:id', async (c) => { await saveSecurity(c.env.D
 securityRoutes.post('/security_prices', async (c) => {
   const data = await form(c)
   const security = await getSecurity(c.env.DB, data.security_id)
-  await c.env.DB.batch([priceStatement(c.env.DB, security.id, data), touchLedger(c.env.DB)])
+  await c.env.DB.batch([priceStatement(c.env.DB,security,data),touchLedger(c.env.DB)])
   return redirect(c, '/investments', 'Price saved')
 })
 securityRoutes.post('/exchange_rates', async (c) => {

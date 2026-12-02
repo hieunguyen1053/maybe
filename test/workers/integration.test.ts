@@ -1,14 +1,14 @@
 /// <reference types="@cloudflare/vitest-plugin/types" />
 import { env as workerEnv, exports as workerExports } from 'cloudflare:workers'
-import { applyD1Migrations } from 'cloudflare:test'
+import { applyD1Migrations, createExecutionContext, createMessageBatch, waitOnExecutionContext } from 'cloudflare:test'
 import { beforeAll, describe, expect, test } from 'vitest'
 import { digest } from '../../app/controllers/concerns/authentication'
 import { Secret, TOTP } from 'otpauth'
 import { first, minimumEntryDate, rows, sql, today, touchLedger } from '../../app/models/application_record'
 import { periodDays, shiftDate } from '../../app/models/period'
-import { appendDraft, createDraft, getImport, importDate, importMapKey, inspectImportRows, processJob, submitImport } from '../../app/jobs/application_job'
+import { appendDraft, createDraft, getImport, importDate, importMapKey, inspectImportRows, processJob, revertImport, submitImport } from '../../app/jobs/application_job'
 import { familyExportMessage, processFamilyExport } from '../../app/jobs/family_data_export_job'
-import { budgetParam, categoryBudgetEstimates, uncategorizedBudgetCategoryId } from '../../app/models/budget'
+import { budgetEstimates, budgetParam, categoryBudgetEstimates, oldestBudgetMonth, shiftBudgetMonth, uncategorizedBudgetCategoryId } from '../../app/models/budget'
 import { familyMerchantColors } from '../../app/models/category'
 import { unzipSync, strFromU8 } from 'fflate'
 import { formatMoney, Money } from '../../lib/money'
@@ -18,6 +18,7 @@ import { insertEntry, queryEntries, saveAccount, saveBudget, saveBudgetCategory,
 import { autoMatchTransfer } from '../../app/models/transfer/matcher'
 import { saveRule } from '../../app/models/rule'
 import type { Bindings } from '../../config/worker_types'
+import worker from '../../config/routes'
 
 const env = workerEnv as unknown as Bindings & { TEST_MIGRATIONS: Parameters<typeof applyD1Migrations>[1] }
 const host = 'http://ifinance.test'
@@ -55,6 +56,157 @@ beforeAll(async () => {
 }, 20_000)
 
 describe('iFinance in the Workers runtime', () => {
+  test('sends committed ledger revisions to authenticated tabs and disconnects revoked sessions', async () => {
+    const db = env.DB
+    const secondSession = await cookie('owner@test.local','test-password')
+    const secondDigest = await digest(secondSession.slice(secondSession.indexOf('=')+1))
+    const queuedAccount = await saveAccount(db,{name:'Queued ledger update',type:'depository',currency:'VND'})
+    const jobId = crypto.randomUUID()
+    const sockets: WebSocket[] = []
+    let account: string|undefined
+    const revision = async () => (await first<{revision:number}>(db,'SELECT revision FROM ledger_revision WHERE id=1'))!.revision
+    const upgrade = (session?:string,origin=host)=>app.fetch(host+'/ledger_updates',{redirect:'manual',headers:{
+      Origin:origin,Upgrade:'websocket',...(session?{Cookie:session}:{}),
+    }})
+    async function openSocket(session:string) {
+      const response = await upgrade(session)
+      expect(response.status).toBe(101)
+      const socket = response.webSocket!
+      const received: number[] = []
+      const closed: number[] = []
+      sockets.push(socket)
+      socket.addEventListener('message',(event)=>{ received.push(Number(event.data)) })
+      socket.addEventListener('close',(event)=>{ closed.push(event.code) })
+      socket.accept()
+      return {received,closed}
+    }
+
+    try {
+      expect((await upgrade()).status).toBe(303)
+      expect((await upgrade(owner,'https://other.test')).status).toBe(403)
+      const initial = await revision()
+      const tab1 = await openSocket(owner)
+      const tab2 = await openSocket(secondSession)
+      await expect.poll(()=>tab1.received).toContain(initial)
+      await expect.poll(()=>tab2.received).toContain(initial)
+      const dashboard = await web('/',owner)
+      expect(await dashboard.text()).toContain(`data-ledger-updates-revision-value="${initial}"`)
+
+      const created = await form('/depositories',{'account[name]':'Multi-tab ledger update','account[balance]':'3000','account[currency]':'VND'},owner)
+      expect(created.status).toBe(303)
+      account = created.headers.get('Location')!.split('?')[0].split('/').pop()!
+      const afterWrite = await revision()
+      expect(afterWrite).toBeGreaterThan(initial)
+      await expect.poll(()=>tab1.received).toContain(afterWrite)
+      await expect.poll(()=>tab2.received).toContain(afterWrite)
+
+      await sql(db,'DELETE FROM sessions WHERE digest=?',secondDigest).run()
+      await db.batch([
+        sql(db,"UPDATE accounts SET deletion_status='pending_deletion',status='pending_deletion' WHERE id=?",queuedAccount),
+        sql(db,"INSERT INTO jobs(id,kind,ref) VALUES (?,'account_delete',?)",jobId,queuedAccount),
+      ])
+      const batch = createMessageBatch('ifinance-jobs',[{id:'message',timestamp:new Date(),attempts:1,body:{id:jobId}}])
+      const context = createExecutionContext()
+      await worker.queue(batch,env,context)
+      await waitOnExecutionContext(context)
+      const afterJob = await revision()
+      expect(afterJob).toBeGreaterThan(afterWrite)
+      expect(await first(db,'SELECT id FROM accounts WHERE id=?',queuedAccount)).toBeNull()
+      await expect.poll(()=>tab1.received).toContain(afterJob)
+      await expect.poll(()=>tab2.closed).toContain(4001)
+      expect(tab2.received).not.toContain(afterJob)
+    } finally {
+      for (const connection of sockets) if (connection.readyState===WebSocket.OPEN) connection.close(1000)
+      await db.batch([
+        sql(db,'DELETE FROM sessions WHERE digest=?',secondDigest),
+        sql(db,'DELETE FROM accounts WHERE id IN (?,?)',queuedAccount,account??''),
+        sql(db,'DELETE FROM jobs WHERE id=?',jobId),touchLedger(db),
+      ])
+    }
+  })
+
+  test('revalidates the private account and group sparklines and refreshes their trends after data changes', async () => {
+    const db = env.DB
+    const preferences = (await first<{currency:string}>(db,'SELECT currency FROM family_preferences WHERE id=1'))!
+    const account = await saveAccount(db,{name:'Sparkline cache fixture',type:'depository',currency:'VND',opening_balance:'100'})
+    const accountPath = `/accounts/${account}/sparkline`
+    const groupPath = '/accountable_sparklines/depository'
+    const fetchChart = (path:string,headers:Record<string,string>={})=>app.fetch(host+path,{headers:{Cookie:owner,...headers}})
+
+    try {
+      const firstAccount = await fetchChart(accountPath)
+      const firstGroup = await fetchChart(groupPath)
+      expect(firstAccount.status).toBe(200)
+      expect(firstGroup.status).toBe(200)
+      expect(await firstAccount.text()).toContain(`id="sparkline_chart_account_${account}"`)
+      const groupHtml = await firstGroup.text()
+      expect(groupHtml).toContain('id="depository_sparkline"')
+      expect(groupHtml).toContain('id="sparkline_chart_depository"')
+      expect(groupHtml).toContain('data-time-series-chart-stroke-width-value="1"')
+      expect(groupHtml).toContain('>0.0%</p>')
+      const accountTag = firstAccount.headers.get('etag')!
+      const groupTag = firstGroup.headers.get('etag')!
+      const modified = firstAccount.headers.get('last-modified')!
+      expect(accountTag).toMatch(/^W\/"[0-9a-f]+"$/)
+      expect(groupTag).not.toBe(accountTag)
+      expect(Date.parse(modified)).toBeGreaterThan(0)
+      expect(firstAccount.headers.get('cache-control')).toContain('private')
+      expect(firstAccount.headers.get('vary')).toContain('Cookie')
+
+      for (const [path,tag] of [[accountPath,accountTag],[groupPath,groupTag]]) {
+        const cached = await fetchChart(path,{'If-None-Match':`"unrelated", ${tag}`,'If-Modified-Since':modified})
+        expect(cached.status).toBe(304)
+        expect(cached.headers.get('etag')).toBe(tag)
+        expect(cached.headers.get('last-modified')).toBe(modified)
+        expect(await cached.text()).toBe('')
+      }
+      expect((await fetchChart(accountPath,{'If-Modified-Since':modified})).status).toBe(304)
+      const oldDate = new Date(0).toUTCString()
+      expect((await fetchChart(accountPath,{'If-None-Match':accountTag,'If-Modified-Since':oldDate})).status).toBe(304)
+      expect((await fetchChart(accountPath,{'If-None-Match':`"unrelated", ${accountTag}`,'If-Modified-Since':oldDate})).status).toBe(200)
+      expect((await fetchChart('/accountable_sparklines/depositories',{'If-None-Match':groupTag})).status).toBe(304)
+      expect((await fetchChart('/accountable_sparklines/unknown',{'If-None-Match':'*'})).status).toBe(404)
+      expect((await app.fetch(host+accountPath,{redirect:'manual',headers:{'If-None-Match':accountTag}})).status).toBe(303)
+
+      await saveTransaction(db,{name:'Sparkline income',account_id:account,date:today(),amount:'-25',currency:'VND'})
+      const freshAccount = await fetchChart(accountPath,{'If-None-Match':accountTag})
+      expect(freshAccount.status).toBe(200)
+      expect(freshAccount.headers.get('etag')).not.toBe(accountTag)
+      expect(await freshAccount.text()).toContain('>25.0%</p>')
+      const freshGroup = await fetchChart(groupPath,{'If-None-Match':groupTag})
+      expect(freshGroup.status).toBe(200)
+      expect(freshGroup.headers.get('etag')).not.toBe(groupTag)
+
+      const nextCurrency = preferences.currency === 'EUR' ? 'USD' : 'EUR'
+      await sql(db,'UPDATE family_preferences SET currency=? WHERE id=1',nextCurrency).run()
+      const converted = await fetchChart(groupPath,{'If-None-Match':freshGroup.headers.get('etag')!})
+      expect(converted.status).toBe(200)
+      expect(converted.headers.get('etag')).not.toBe(freshGroup.headers.get('etag'))
+      expect(await converted.text()).toContain(`&quot;currency&quot;:&quot;${nextCurrency}&quot;`)
+    } finally {
+      await db.batch([sql(db,'UPDATE family_preferences SET currency=? WHERE id=1',preferences.currency),
+        sql(db,'DELETE FROM accounts WHERE id=?',account),touchLedger(db)])
+    }
+  })
+
+  test('uses the start of the current chart day when the ledger was last written earlier', async () => {
+    const db = env.DB
+    const account = await saveAccount(db,{name:'Idle sparkline',type:'crypto',currency:'VND',opening_balance:'100'})
+    try {
+      const old = new Date(Date.now()-48*60*60*1000)
+      await sql(db,'UPDATE ledger_revision SET updated_at=? WHERE id=1',old.toISOString()).run()
+      const path = host+`/accounts/${account}/sparkline`
+      const chart = await app.fetch(path,{headers:{Cookie:owner,'If-Modified-Since':old.toUTCString()}})
+      expect(chart.status).toBe(200)
+      const modified = chart.headers.get('last-modified')!
+      expect(Date.parse(modified)).toBeGreaterThan(old.getTime())
+      expect(Date.parse(modified)).toBeLessThanOrEqual(Date.now())
+      expect((await app.fetch(path,{headers:{Cookie:owner,'If-Modified-Since':modified}})).status).toBe(304)
+    } finally {
+      await db.batch([sql(db,'DELETE FROM accounts WHERE id=?',account),touchLedger(db)])
+    }
+  })
+
   test('accepts manual VND transaction amounts in one-dong increments', async () => {
     const db = env.DB
     const account = await saveAccount(db, { name:'VND amount test', type:'depository', currency:'VND' })
@@ -88,6 +240,121 @@ describe('iFinance in the Workers runtime', () => {
     }
   })
 
+  test('changes a transaction account in place and refreshes both balances and Activity', async () => {
+    const db = env.DB
+    const compute = env.COMPUTE.getByName('report')
+    const day = today()
+    const source = await saveAccount(db, { name:'Source wallet', type:'depository', currency:'VND' })
+    const destination = await saveAccount(db, { name:'Destination wallet', type:'depository', currency:'VND', opening_balance:'200000' })
+    const category = await saveLabel(db, 'categories', { name:'Account change expense', classification:'expense' })
+    const tag = await saveLabel(db, 'tags', { name:'Account change tag' })
+    const name = 'Account change grocery payment'
+    const amount = '137563'
+    const search = 'tab=activity&per_page=10&q%5Bsearch%5D=Account+change+grocery'
+    const activity = `/accounts/${source}?${search}`
+
+    try {
+      const entry = await saveTransaction(db, { account_id:source, name, currency:'VND', amount, date:day,
+        category_id:category, tag_ids:[tag], transaction_kind:'one_time' })
+      await sql(db, 'UPDATE entries SET notes=? WHERE id=?', '  Keep original spacing  ', entry).run()
+      await saveTransaction(db, { account_id:source, name:'Same amount inflow', currency:'VND', amount:`-${amount}`, date:day })
+      const original = await first<Record<string, unknown>>(db, 'SELECT * FROM entries WHERE id=?', entry)
+      const before = await compute.report()
+      expect(before.accounts.find(({ id }) => id === source)?.balance).toBe('0')
+      expect(before.accounts.find(({ id }) => id === destination)?.balance).toBe('200000')
+
+      const path = `/transactions/${entry}`
+      const drawer = await app.fetch(host + path, { headers:{ Cookie:owner, 'Turbo-Frame':'drawer' } })
+      expect(await drawer.text()).toMatch(new RegExp(`href="${path}/account/edit"[^>]*data-turbo-frame="modal">Change account</a>`))
+      const modal = await app.fetch(host + `${path}/account/edit`, { headers:{ Cookie:owner, 'Turbo-Frame':'modal' } })
+      expect(modal.status).toBe(200)
+      const modalMarkup = await modal.text()
+      expect(modalMarkup).toContain('<turbo-frame id="modal">')
+      expect(modalMarkup).toContain('Current account · Source wallet')
+      expect(modalMarkup).toContain(`name="current_account_id" value="${source}"`)
+      expect(modalMarkup).toContain(`<option value="${destination}">Destination wallet · VND</option>`)
+
+      const moved = await app.fetch(host + `${path}/account`, { method:'POST', redirect:'manual',
+        headers:{ Cookie:owner, Origin:host, Referer:host + activity, Accept:'text/vnd.turbo-stream.html, text/html' },
+        body:new URLSearchParams({ current_account_id:source, account_id:destination }) })
+      expect(moved.status).toBe(303)
+      expect(moved.headers.get('Location')).toBe(`${activity}&notice=Transaction+moved+to+Destination+wallet`)
+      expect(await first(db, 'SELECT * FROM entries WHERE id=?', entry)).toEqual({ ...original,
+        account_id:destination, updated_at:expect.any(String) })
+      expect(await rows(db, 'SELECT tag_id FROM entry_tags WHERE entry_id=?', entry)).toEqual([{ tag_id:tag }])
+
+      const row = `id="entry_${entry}"`
+      const sourceActivity = await (await web(moved.headers.get('Location')!, owner)).text()
+      expect(sourceActivity).toContain('Transaction moved to Destination wallet')
+      expect(sourceActivity).not.toContain(row)
+      const destinationActivity = await (await web(`/accounts/${destination}?${search}`, owner)).text()
+      expect(destinationActivity.split(row)).toHaveLength(2)
+      const after = await compute.report()
+      expect(after.accounts.find(({ id }) => id === source)?.balance).toBe(amount)
+      expect(after.accounts.find(({ id }) => id === destination)?.balance).toBe('62437')
+    } finally {
+      await db.batch([sql(db, 'DELETE FROM accounts WHERE id IN (?,?)', source, destination),
+        sql(db, 'DELETE FROM categories WHERE id=?', category), sql(db, 'DELETE FROM tags WHERE id=?', tag), touchLedger(db)])
+    }
+  })
+
+  test('rejects ineligible or stale transaction account changes and protects linked transfers', async () => {
+    const db = env.DB
+    const addAccount = (name: string, currency = 'VND') => saveAccount(db, { name, type:'depository', currency })
+    const source = await addAccount('Account change original')
+    const firstTarget = await addAccount('Account change first target')
+    const secondTarget = await addAccount('Account change second target')
+    const foreignCurrency = await addAccount('Account change foreign currency', 'USD')
+    const disabled = await addAccount('Account change disabled')
+    const otherHousehold = await addAccount('Account change other household')
+    const day = today()
+    const stream = 'text/vnd.turbo-stream.html'
+
+    try {
+      await db.batch([
+        sql(db, "UPDATE accounts SET status='disabled',active=0 WHERE id=?", disabled),
+        sql(db, "UPDATE accounts SET family_id='another-family' WHERE id=?", otherHousehold),
+      ])
+      const entry = await saveTransaction(db, { account_id:source, name:'Account change validations', currency:'VND', amount:'43493', date:day })
+      const path = `/transactions/${entry}/account`
+      const modal = await app.fetch(host + `${path}/edit`, { headers:{ Cookie:owner, 'Turbo-Frame':'modal' } })
+      const markup = await modal.text()
+      const submit = (account_id: string) => app.fetch(host + path, { method:'POST', redirect:'manual',
+        headers:{ Cookie:owner, Origin:host, Accept:`${stream}, text/html` },
+        body:new URLSearchParams({ current_account_id:source, account_id }) })
+
+      for (const unavailable of [source, foreignCurrency, disabled, otherHousehold]) {
+        expect(markup).not.toContain(`<option value="${unavailable}"`)
+        const rejected = await submit(unavailable)
+        expect(rejected.status).toBe(422)
+        expect(rejected.headers.get('Content-Type')).toContain(stream)
+        expect(await rejected.text()).toContain('Choose another active VND account.')
+      }
+      expect((await form(`/transactions/${entry}`, { _method:'patch', account_id:firstTarget }, owner)).status).toBe(422)
+      expect(await first(db, 'SELECT account_id FROM entries WHERE id=?', entry)).toEqual({ account_id:source })
+
+      const attempts = await Promise.all([submit(firstTarget), submit(secondTarget)])
+      expect(attempts.map(({ status }) => status).sort()).toEqual([303, 409])
+      const movedTo = attempts[0].status === 303 ? firstTarget : secondTarget
+      const stale = attempts.find(({ status }) => status === 409)!
+      const staleMarkup = await stale.text()
+      expect(staleMarkup).toContain('action="replace" target="modal"')
+      expect(staleMarkup).toContain(`name="current_account_id" value="${movedTo}"`)
+      expect(await first(db, 'SELECT account_id FROM entries WHERE id=?', entry)).toEqual({ account_id:movedTo })
+
+      const transfer = await saveTransfer(db, { from_account_id:source, to_account_id:firstTarget, amount:'69154', date:day })
+      const leg = (await first<{ outflow_entry_id: string }>(db, 'SELECT outflow_entry_id FROM transfers WHERE id=?', transfer))!.outflow_entry_id
+      const linked = await form(`/transactions/${leg}/account`, { current_account_id:source, account_id:secondTarget }, owner)
+      expect(linked.status).toBe(409)
+      expect(await linked.text()).toContain('Remove the transfer before changing its account.')
+      expect(await first(db, 'SELECT account_id,transfer_id FROM entries WHERE id=?', leg)).toEqual({ account_id:source, transfer_id:transfer })
+    } finally {
+      await db.batch([sql(db, 'DELETE FROM transfers WHERE outflow_entry_id IN (SELECT id FROM entries WHERE account_id=?)', source),
+        sql(db, 'DELETE FROM accounts WHERE id IN (?,?,?,?,?,?)', source, firstTarget, secondTarget, foreignCurrency, disabled, otherHousehold),
+        touchLedger(db)])
+    }
+  })
+
   test('paginates account Activity and serves its search frame and entry drawers', async () => {
     const db = env.DB
     const day = today()
@@ -113,6 +380,7 @@ describe('iFinance in the Workers runtime', () => {
       expect(firstPage.status).toBe(200)
       const markup = await firstPage.text()
       expect(markup).toContain(`<turbo-frame id="${frame}">`)
+      expect(markup).toMatch(/id="entries-search"[^>]*data-turbo-action="replace"/)
       expect(markup).toContain('aria-label="Rows per page"')
       expect(markup).toContain(`href="/valuations/${valuation}" data-turbo-frame="drawer"`)
       expect(markup).toContain(`href="/transactions/${deposit}" data-turbo-frame="drawer"`)
@@ -325,6 +593,136 @@ describe('iFinance in the Workers runtime', () => {
     }
   })
 
+  test('shows full daily calendar totals while filtering and paging the selected day', async () => {
+    const db = env.DB
+    const day = '2024-02-29'
+    const earlier = '2024-02-28'
+    const previous = (await first<{ currency: string }>(db, 'SELECT currency FROM family_preferences WHERE id=1'))!.currency
+    const from = await saveAccount(db, { name: 'Calendar Mẫu checking', currency: 'USD', type: 'depository' })
+    const savings = await saveAccount(db, { name: 'Calendar Mẫu savings', currency: 'USD', type: 'depository' })
+    const card = await saveAccount(db, { name: 'Calendar Mẫu credit card', currency: 'USD', type: 'credit_card' })
+    const transfers: string[] = []
+    const entry = (name: string, amount: string, date = day, currency = 'USD') =>
+      saveTransaction(db, { name: 'Calendar Mẫu ' + name, amount, date, currency, account_id: from })
+    const cell = (markup: string, date: string) =>
+      markup.match(new RegExp('<a[^>]+data-calendar-date="' + date + '"[^>]*>[\\s\\S]*?</a>'))?.[0] ?? ''
+    const entryCount = (markup: string) =>
+      markup.match(/<aside id="transaction-calendar-day"[\s\S]*?<\/aside>/)?.[0].match(/data-turbo-frame="drawer"/g)?.length
+
+    try {
+      await sql(db, "UPDATE family_preferences SET currency='USD' WHERE id=1").run()
+      expect((await form('/exchange_rates', { from_currency: 'EUR', to_currency: 'USD', date: day, rate: '1.25' }, owner)).status).toBe(303)
+      await entry('foreign income', '-80.4', day, 'EUR')
+      await entry('earlier expense', '7', earlier)
+      await entry('next month expense', '999', '2024-03-01')
+      await saveTransaction(db, { name: 'Unrelated expense', amount: '9999', date: day, currency: 'USD', account_id: from })
+      for (let index = 1; index <= 21; index++) await entry('lunch ' + index, '2')
+      transfers.push(await saveTransfer(db, { amount: '40', date: day, from_account_id: from, to_account_id: savings }))
+      transfers.push(await saveTransfer(db, { amount: '30', date: day, from_account_id: from, to_account_id: card }))
+
+      for (const search of ['calendar', 'MẪU']) {
+        const params = new URLSearchParams({ view: 'calendar', month: '2024-02', day, per_page: '1', 'q[search]': search })
+        params.append('q[account_ids][]', from)
+        const path = '/transactions?' + params
+        const initial = await web(path, owner)
+        expect(initial.status).toBe(200)
+        const firstPage = await initial.text()
+        const secondPage = await (await web(path + '&page=2', owner)).text()
+        expect(firstPage).toMatch(/<\/main>\s*<aside id="transaction-calendar-day"[^>]*data-ledger-updates-panel="true"/)
+        expect(firstPage.match(/data-calendar-date=/g)).toHaveLength(29)
+        expect(firstPage).toContain('February 2024')
+        expect(cell(firstPage, day)).toContain('aria-current="true"')
+        expect(cell(firstPage, day)).toContain('title="$101.00"><span class="sr-only">Income</span>')
+        expect(cell(firstPage, day)).toContain('title="$42.00"><span class="sr-only">Expenses</span>')
+        expect(cell(secondPage, day)).toBe(cell(firstPage, day))
+        expect(cell(firstPage, earlier)).toContain('title="$7.00"')
+        expect(entryCount(firstPage)).toBe(20)
+        expect(entryCount(secondPage)).toBe(4)
+        expect(firstPage).toContain('Page 1 of 2')
+        expect(secondPage).toContain('Page 2 of 2')
+        const dayDetails = firstPage + secondPage
+        expect(dayDetails).toContain('Calendar Mẫu foreign income')
+        expect(dayDetails).toContain(formatMoney('80.4', 'EUR'))
+        expect(dayDetails).toContain('Transfer to Calendar Mẫu savings')
+        expect(dayDetails).toContain('Payment to Calendar Mẫu credit card')
+        expect(dayDetails).not.toContain('earlier expense')
+        expect(dayDetails).not.toContain('next month expense')
+        expect(dayDetails).not.toContain('Unrelated expense')
+
+        params.set('q[start_date]', day)
+        params.set('day', earlier)
+        const excludedDay = await (await web('/transactions?' + params, owner)).text()
+        expect(excludedDay).toContain('No transactions for this day')
+        expect(cell(excludedDay, earlier)).toContain('title="$0.00"')
+        expect(cell(excludedDay, day)).toContain('title="$42.00"')
+      }
+    } finally {
+      await db.batch([
+        sql(db, 'UPDATE family_preferences SET currency=? WHERE id=1', previous),
+        sql(db, 'DELETE FROM transfers WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(transfers)),
+        sql(db, 'DELETE FROM accounts WHERE id IN (?,?,?)', from, savings, card),
+        sql(db, "DELETE FROM exchange_rates WHERE from_currency='EUR' AND to_currency='USD' AND date=?", day),
+        touchLedger(db),
+      ])
+    }
+  })
+
+  test('preserves calendar navigation and returns to the selected day after drawer changes', async () => {
+    const db = env.DB
+    const account = await saveAccount(db, { name: 'Calendar navigation account', currency: 'VND', type: 'depository' })
+    const session = await cookie('owner@test.local', 'test-password')
+    const month = '2023-12'
+    const day = month + '-31'
+    const params = new URLSearchParams({ view: 'calendar', month, day, 'q[search]': 'Calendar navigation', per_page: '10' })
+    const path = '/transactions?' + params
+    const selected = (markup: string, date: string) => markup.includes('data-calendar-date="' + date + '" aria-current="true"')
+    const link = (markup: string, label: string) => new URL(markup.match(new RegExp('<a[^>]*href="([^"]+)"[^>]*aria-label="' + label + '"'))![1]
+      .replaceAll('&amp;', '&'), host)
+    try {
+      const entry = await saveTransaction(db, { name: 'Calendar navigation original', amount: '24', date: day, account_id: account })
+      const list = await web('/transactions?per_page=30&page=2', session)
+      expect(await list.text()).not.toContain('id="transaction-calendar-day"')
+      const markup = await (await web(path, session)).text()
+      expect(selected(markup, day)).toBe(true)
+      const next = link(markup, 'Next month')
+      expect(next.searchParams.get('month')).toBe('2024-01')
+      expect(next.searchParams.get('day')).toBe('2024-01-01')
+      expect(next.searchParams.get('q[search]')).toBe('Calendar navigation')
+      expect(next.searchParams.get('per_page')).toBe('10')
+      expect(markup).toMatch(/href="\/transactions\?q%5Bsearch%5D=Calendar\+navigation&amp;per_page=10"[^>]*>List<\/a>/)
+      const restoredList = await web('/transactions', session)
+      expect(new URL(restoredList.headers.get('Location')!, host).searchParams.get('per_page')).toBe('30')
+
+      const outOfMonth = await (await web('/transactions?view=calendar&month=2024-02&day=2024-02-30', session)).text()
+      expect(selected(outOfMonth, '2024-02-01')).toBe(true)
+      const invalidMonth = await (await web('/transactions?view=calendar&month=2024-22&day=foo', session)).text()
+      expect(selected(invalidMonth, today())).toBe(true)
+      const cleared = await form('/transactions/clear_filter?' + params + '&param_key=search&param_value=Calendar+navigation', { _method: 'delete' }, session)
+      const clearedParams = new URL(cleared.headers.get('location')!, host).searchParams
+      expect(clearedParams.get('day')).toBe(day)
+      expect(clearedParams.get('view')).toBe('calendar')
+      expect(clearedParams.has('q[search]')).toBe(false)
+
+      const drawer = await app.fetch(host + '/transactions/' + entry, { headers: { Cookie: session, 'Turbo-Frame': 'drawer' } })
+      expect(await drawer.text()).toContain('Calendar navigation original')
+      const mutate = (fields: Record<string, string>) => app.fetch(host + '/transactions/' + entry, {
+        method: 'POST', redirect: 'manual', body: new URLSearchParams(fields),
+        headers: { Cookie: session, Origin: host, Referer: host + path, 'Turbo-Frame': 'drawer', Accept: 'text/vnd.turbo-stream.html' },
+      })
+      const saved = await mutate({ _method: 'patch', name: 'Calendar navigation edited', amount: '40' })
+      expect(saved.headers.get('content-type')).toContain('text/vnd.turbo-stream.html')
+      expect(await saved.text()).toContain('notice=Transaction+updated#transaction-calendar-day')
+      const refreshed = await (await web(path, session)).text()
+      expect(refreshed).toContain('Calendar navigation edited')
+      expect(refreshed).toContain('title="Expenses ' + formatMoney('40', 'VND') + '"')
+      const deleted = await mutate({ _method: 'delete' })
+      expect(await deleted.text()).toContain('notice=Transaction+deleted#transaction-calendar-day')
+      expect(await (await web(path, session)).text()).toContain('No transactions for this day')
+    } finally {
+      await db.batch([sql(db, 'DELETE FROM accounts WHERE id=?', account), touchLedger(db)])
+    }
+  })
+
   test('uses the household denomination for the balance sheet and the chart rates independently', async () => {
     const db = env.DB
     const day = today()
@@ -368,7 +766,10 @@ describe('iFinance in the Workers runtime', () => {
       expect(await first(db, 'SELECT currency FROM budget_categories WHERE month=? AND category_id=?', month, category)).toEqual({ currency:'USD' })
       const budget = await web(`/budgets/${budgetParam(month)}`, owner)
       expect(budget.status).toBe(200)
-      expect(await budget.text()).toContain('Uncategorized</span><span>$12.34</span>')
+      const budgetMarkup = await budget.text()
+      const uncategorized = budgetMarkup.match(new RegExp(`<turbo-frame id="budget_category_${uncategorizedBudgetCategoryId}">([\\s\\S]*?)<\\/turbo-frame>`))?.[1]
+      expect(uncategorized).toContain('Uncategorized')
+      expect(uncategorized).toContain('$12.34')
     } finally {
       await db.batch([
         sql(db, 'UPDATE family_preferences SET currency=? WHERE id=1', previous),
@@ -747,6 +1148,177 @@ describe('iFinance in the Workers runtime', () => {
     }
   })
 
+  test('updates the month-owned budget allocation and dependent controls with Turbo', async () => {
+    const db = env.DB
+    const month = shiftBudgetMonth(today().slice(0,7),-10)
+    const otherMonth = shiftBudgetMonth(month,-1)
+    const path = `/budgets/${budgetParam(month)}`
+    const wizard = path+'/budget_categories'
+    const root = await saveLabel(db,'categories',{name:'Allocation Parent',classification:'expense'})
+    const child = await saveLabel(db,'categories',{name:'Allocation Child',classification:'expense',parent_id:root})
+    const sibling = await saveLabel(db,'categories',{name:'Allocation Sibling',classification:'expense',parent_id:root})
+    const account = await saveAccount(db,{name:'Allocation activity',type:'depository',currency:'VND'})
+    const stream = 'text/vnd.turbo-stream.html'
+    const patch = (url:string,amount:string)=>app.fetch(host+url,{method:'PATCH',headers:{Cookie:owner,Origin:host,Accept:stream},
+      body:new URLSearchParams({'budget_category[budgeted_spending]':amount})})
+
+    try {
+      await saveBudget(db,{month,expected_income:'15000',budgeted_spending:'10000'})
+      await saveTransaction(db,{account_id:account,name:'Allocation test expense',amount:'300',date:month+'-15',currency:'VND',category_id:child})
+      const partial = await form(path,{_method:'patch','budget[expected_income]':'16000'},owner)
+      expect(partial.status).toBe(303)
+      const budget = (await first<{id:string;expected_income:string;budgeted_spending:string}>(db,
+        'SELECT id,expected_income,budgeted_spending FROM budgets WHERE month=?',month))!
+      expect(budget).toMatchObject({expected_income:'16000',budgeted_spending:'10000'})
+      const page = await web(wizard,owner)
+      expect(page.status).toBe(200)
+      const allocations = await rows<{id:string;category_id:string}>(db,'SELECT id,category_id FROM budget_categories WHERE month=?',month)
+      const id = (category:string)=>allocations.find(({category_id})=>category_id===category)!.id
+      const parentId = id(root), childId = id(child), siblingId = id(sibling)
+      expect(parentId).not.toBe(root)
+      const markup = await page.text()
+      expect(markup).toContain('Allocation Parent')
+      expect(markup).toContain('Allocation Child')
+      expect(markup).toContain(`action="${wizard}/${parentId}"`)
+      expect(markup).toMatch(new RegExp(`id="budgeted_spending_budget_category_${childId}"[^>]*max="0"[^>]*step="1"`))
+
+      const parent = await patch(`${wizard}/${parentId}`,'4000')
+      expect(parent.status).toBe(200)
+      expect(parent.headers.get('content-type')).toContain(stream)
+      const parentUpdate = await parent.text()
+      expect(parentUpdate).toContain(`target="allocation_progress_budget_${budget.id}"`)
+      expect(parentUpdate).toContain('40% set')
+      expect(parentUpdate).toContain('6.000 ₫')
+      expect(parentUpdate).toContain(`target="confirm_button_budget_${budget.id}"`)
+      expect(parentUpdate).toContain(`href="${path}"`)
+      expect(parentUpdate).toContain(`target="budgeted_spending_budget_category_${childId}" data-max="4000"`)
+      expect(parentUpdate).toContain(`target="budgeted_spending_budget_category_${siblingId}" data-max="4000"`)
+      const childUpdate = await patch(`${wizard}/${childId}`,'1000')
+      expect(childUpdate.status).toBe(200)
+      expect(await childUpdate.text()).toContain(`target="budgeted_spending_budget_category_${siblingId}" data-max="3000"`)
+      const invalid = await patch(`${wizard}/${siblingId}`,'invalid')
+      expect(invalid.status).toBe(422)
+      expect(await invalid.text()).toContain(`target="error_budget_category_${siblingId}"`)
+      expect(await first(db,'SELECT amount FROM budget_categories WHERE id=?',siblingId)).toEqual({amount:'0'})
+      const wrongMonth = `/budgets/${budgetParam(otherMonth)}/budget_categories/${childId}`
+      expect((await patch(wrongMonth,'2000')).status).toBe(404)
+      expect((await web(wrongMonth,owner)).status).toBe(404)
+      expect(await first(db,'SELECT amount FROM budget_categories WHERE id=?',childId)).toEqual({amount:'1000'})
+      expect((await form('/budgets/jan-1901',{_method:'patch','budget[budgeted_spending]':'10'},owner)).status).toBe(404)
+
+      const overview = await (await web(path,owner)).text()
+      expect(overview).toContain(`href="${wizard}/${parentId}" data-turbo-frame="drawer"`)
+      expect(overview).toContain('from 4.000 ₫')
+      expect(overview).toContain('300 ₫ spent')
+      expect(overview).toContain('9.700 ₫ left')
+      expect(overview).toContain('Allocation Parent</span><span class="text-primary">100%</span>')
+      const donut = overview.match(/data-donut-chart-segments-value="([^"]*)"/)?.[1]
+      expect(JSON.parse(donut!.replaceAll('&quot;','"'))).toEqual(expect.arrayContaining([
+        expect.objectContaining({id:parentId,amount:'300'}),expect.objectContaining({id:childId,amount:'300'}),
+        expect.objectContaining({id:'unused',amount:'9700'}),
+      ]))
+      const drawer = await app.fetch(host+`${wizard}/${parentId}`,{headers:{Cookie:owner,'Turbo-Frame':'drawer'}})
+      expect(drawer.status).toBe(200)
+      const detail = await drawer.text()
+      expect(detail).toContain('Allocation test expense')
+      expect(detail).toContain('3.700 ₫ left')
+      expect(detail).toMatch(/data-turbo-frame="_top"[^>]*>View all category transactions/)
+    } finally {
+      await db.batch([sql(db,'DELETE FROM accounts WHERE id=?',account),sql(db,'DELETE FROM categories WHERE id IN (?,?,?)',child,sibling,root),
+        sql(db,'DELETE FROM budgets WHERE month IN (?,?)',month,otherMonth),touchLedger(db)])
+    }
+  })
+
+  test('keeps unset and zero budget amounts distinct in the wizard, projections and export', async () => {
+    const db = env.DB
+    const current = today().slice(0,7)
+    const incomeMonth = shiftBudgetMonth(current,-15)
+    const spendingMonth = shiftBudgetMonth(current,-16)
+    const clearedMonth = shiftBudgetMonth(current,-17)
+    const path = (month:string)=>'/budgets/'+budgetParam(month)
+    const category = await saveLabel(db,'categories',{name:'Budget amount preservation',classification:'expense'})
+    const update = (month:string,fields:Record<string,string>)=>form(path(month),{_method:'patch',...fields},owner)
+    const amounts = (month:string)=>first(db,'SELECT expected_income,budgeted_spending,initialized FROM budgets WHERE month=?',month)
+
+    try {
+      const blankForm = await (await web(`${path(incomeMonth)}/edit`,owner)).text()
+      expect(blankForm).toMatch(/name="budget\[expected_income\]"[^>]*value=""/)
+      expect(blankForm).toMatch(/name="budget\[budgeted_spending\]"[^>]*value=""/)
+      expect(await amounts(incomeMonth)).toEqual({expected_income:null,budgeted_spending:null,initialized:0})
+
+      expect((await update(incomeMonth,{'budget[expected_income]':'0'})).status).toBe(303)
+      expect(await amounts(incomeMonth)).toEqual({expected_income:'0',budgeted_spending:null,initialized:0})
+      const incomeForm = await (await web(`${path(incomeMonth)}/edit`,owner)).text()
+      expect(incomeForm).toMatch(/name="budget\[expected_income\]"[^>]*value="0"/)
+      expect(incomeForm).toMatch(/name="budget\[budgeted_spending\]"[^>]*value=""/)
+
+      expect((await update(spendingMonth,{'budget[budgeted_spending]':'500'})).status).toBe(303)
+      expect(await amounts(spendingMonth)).toEqual({expected_income:null,budgeted_spending:'500',initialized:1})
+      const overview = await web(path(spendingMonth),owner)
+      expect(overview.status).toBe(200)
+      expect(await overview.text()).toContain('aria-label="Amount not set">—')
+      expect((await update(spendingMonth,{'budget[budgeted_spending]':'0'})).status).toBe(303)
+      expect(await amounts(spendingMonth)).toEqual({expected_income:null,budgeted_spending:'0',initialized:1})
+
+      await saveBudget(db,{month:clearedMonth,expected_income:'15000',budgeted_spending:'9000'})
+      await saveBudgetCategory(db,{month:clearedMonth,category_id:category,amount:'1200'})
+      const allocation = await first(db,'SELECT id,amount FROM budget_categories WHERE month=? AND category_id=?',clearedMonth,category)
+      expect((await update(clearedMonth,{'budget[budgeted_spending]':'   '})).status).toBe(303)
+      expect(await amounts(clearedMonth)).toEqual({expected_income:'15000',budgeted_spending:null,initialized:0})
+      expect(await first(db,'SELECT id,amount FROM budget_categories WHERE month=? AND category_id=?',clearedMonth,category)).toEqual(allocation)
+      const bad = await update(clearedMonth,{'budget[expected_income]':'bad amount','budget[budgeted_spending]':'50'})
+      expect(bad.status).toBe(422)
+      expect(await amounts(clearedMonth)).toEqual({expected_income:'15000',budgeted_spending:null,initialized:0})
+
+      const archive = await buildFamilyArchive(db,new Date().toISOString(),{})
+      const records = strFromU8(unzipSync(archive)['all.ndjson']).trim().split('\n').map((line)=>JSON.parse(line) as {
+        type:string;data:{start_date?:string;expected_income?:string|null;budgeted_spending?:string|null}
+      })
+      const budget = (month:string)=>records.find(({type,data})=>type==='Budget'&&data.start_date===month+'-01')?.data
+      expect(budget(incomeMonth)).toMatchObject({expected_income:'0.0',budgeted_spending:null})
+      expect(budget(spendingMonth)).toMatchObject({expected_income:null,budgeted_spending:'0.0'})
+      expect(budget(clearedMonth)).toMatchObject({expected_income:'15000.0',budgeted_spending:null})
+      expect((await update(clearedMonth,{'budget[expected_income]':''})).status).toBe(303)
+      expect(await amounts(clearedMonth)).toEqual({expected_income:null,budgeted_spending:null,initialized:0})
+    } finally {
+      await db.batch([sql(db,'DELETE FROM budgets WHERE month IN (?,?,?)',incomeMonth,spendingMonth,clearedMonth),
+        sql(db,'DELETE FROM categories WHERE id=?',category),touchLedger(db)])
+    }
+  })
+
+  test('keeps staged imports out of budget history until their entries are published', async () => {
+    const db = env.DB
+    const account = await saveAccount(db,{name:'Budget published records',type:'depository',currency:'VND'})
+    const category = await saveLabel(db,'categories',{name:'Published budget category',classification:'expense'})
+    const importId = await createDraft(db,'owner',{kind:'transactions',filename:'staged-budget.csv',headers:['date','amount']})
+    const oldDate = shiftDate(minimumEntryDate(),1)
+    try {
+      await saveTransaction(db,{account_id:account,name:'Published expense',amount:'1000',date:today(),currency:'VND',category_id:category})
+      const before = await budgetEstimates(db)
+      const earliest = await oldestBudgetMonth(db)
+      await db.batch([
+        sql(db,"UPDATE imports SET status='processing' WHERE id=?",importId),
+        insertEntry(db,crypto.randomUUID(),{accountId:account,category,date:oldDate,name:'Staged expense',amount:'9000',currency:'VND',importId}),
+        touchLedger(db),
+      ])
+      const guess = async()=> (await categoryBudgetEstimates(db,[category])).get(category)
+      expect(await budgetEstimates(db)).toEqual(before)
+      expect(await oldestBudgetMonth(db)).toBe(earliest)
+      expect(await guess()).toEqual({median:'1000',average:'1000'})
+
+      await sql(db,"UPDATE imports SET status='failed',failure_kind='import' WHERE id=?",importId).run()
+      expect(await guess()).toEqual({median:'1000',average:'1000'})
+      await db.batch([sql(db,"UPDATE imports SET status='complete',failure_kind=NULL WHERE id=?",importId),touchLedger(db)])
+      expect(await guess()).toEqual({median:'5000',average:'5000'})
+      expect(await oldestBudgetMonth(db)).toBe(oldDate.slice(0,7))
+      await sql(db,"UPDATE imports SET status='failed',failure_kind='revert' WHERE id=?",importId).run()
+      expect(await guess()).toEqual({median:'5000',average:'5000'})
+    } finally {
+      await db.batch([sql(db,'DELETE FROM accounts WHERE id=?',account),sql(db,'DELETE FROM imports WHERE id=?',importId),
+        sql(db,'DELETE FROM categories WHERE id=?',category),touchLedger(db)])
+    }
+  })
+
   test('uses Rails transaction IDs in API create, show, update and delete routes', async () => {
     const accountId=await saveAccount(env.DB,{name:'Rails API identity account',type:'depository',currency:'VND',opening_balance:'0'})
     const key='transaction-id-write-key'
@@ -772,6 +1344,105 @@ describe('iFinance in the Workers runtime', () => {
     expect(removed.status).toBe(200)
     expect(await first(env.DB,'SELECT id FROM entries WHERE id=?',row!.id)).toBeNull()
     await sql(env.DB,'DELETE FROM api_keys WHERE id=?','transaction-id-key').run()
+  })
+
+  test('uses Rails transaction validation, dates and amount filters without normalizing saved text', async () => {
+    const db = env.DB
+    const account = await saveAccount(db,{name:'API request validation',type:'depository',currency:'VND'})
+    const key = 'api-validation-key'
+    const keyId = 'api-validation-test'
+    const headers = {'X-Api-Key':key}
+    const url = '/api/v1/transactions'
+    const date = shiftDate(today(),-1)
+    const [year,month,day] = date.split('-')
+    const create = (transaction:Record<string,unknown>)=>json(url,{transaction:{account_id:account,...transaction}},headers)
+    const patch = (id:string,transaction:Record<string,unknown>)=>app.fetch(host+`${url}/${id}`,{
+      method:'PATCH',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({transaction}),
+    })
+    await sql(db,'INSERT INTO api_keys(digest,id,user_id,name,scope) VALUES (?,?,?,?,?)',await digest(key),keyId,'owner','API validation','read_write').run()
+
+    try {
+      const missing = await create({})
+      expect(missing.status).toBe(422)
+      expect(await missing.json()).toEqual({error:'validation_failed',message:'Transaction could not be created',
+        errors:["Date can't be blank","Name can't be blank","Date can't be blank"]})
+      const tooOld = await create({name:'Old transaction',date:minimumEntryDate()})
+      expect(await tooOld.json()).toEqual({error:'validation_failed',message:'Transaction could not be created',
+        errors:[`Date must be greater than ${minimumEntryDate()}`]})
+      const malformed = await json(url,{name:'unwrapped'},headers)
+      expect(malformed.status).toBe(400)
+      expect(await malformed.json()).toEqual({error:'bad_request',message:'Required parameters are missing or invalid'})
+
+      const created = await create({description:'  API supplied description  ',notes:'  Line one\nLine two  ',date:`${day}/${month}/${year}`})
+      expect(created.status).toBe(201)
+      const transaction = await created.json<{id:string;date:string;amount:string;name:string;notes:string}>()
+      expect(transaction).toMatchObject({date,amount:'0 ₫',name:'  API supplied description  ',notes:'  Line one\nLine two  '})
+
+      const invalid = await patch(transaction.id,{name:'',date:'not a date'})
+      expect(invalid.status).toBe(422)
+      expect(await invalid.json()).toEqual({error:'validation_failed',message:'Transaction could not be updated',
+        errors:["Date can't be blank","Name can't be blank","Date can't be blank"]})
+      const revised = await patch(transaction.id,{notes:'',date:`${year}-${Number(month)}-${Number(day)}`})
+      expect(revised.status).toBe(200)
+      expect(await revised.json()).toMatchObject({date,notes:'',name:'  API supplied description  '})
+
+      await saveTransaction(db,{account_id:account,name:'Above zero',amount:'0.0001',currency:'VND',date})
+      const list = await app.fetch(host+url+'?'+new URLSearchParams({account_id:account,start_date:`${day}/${month}/${year}`,
+        end_date:`${year}-${Number(month)}-${Number(day)}`,min_amount:'0.00001 VND'}),{headers})
+      expect(list.status).toBe(200)
+      const data = await list.json<{transactions:{name:string}[];pagination:{total_count:number}}>()
+      expect(data.pagination.total_count).toBe(1)
+      expect(data.transactions.map(({name})=>name)).toEqual(['Above zero'])
+      expect((await app.fetch(host+url+'?start_date=invalid',{headers})).status).toBe(400)
+
+      await sql(db,"UPDATE api_keys SET scope='read' WHERE id=?",keyId).run()
+      const forbidden = await patch(transaction.id,{name:'Forbidden'})
+      expect(forbidden.status).toBe(403)
+      expect(await forbidden.json()).toEqual({error:'insufficient_scope',message:"This action requires the 'write' scope"})
+      const invalidBearer = await app.fetch(host+url,{headers:{...headers,Authorization:'Bearer no-valid-token'}})
+      expect(invalidBearer.status).toBe(401)
+      expect(await invalidBearer.json()).toEqual({error:'unauthorized',message:'Access token is invalid, expired, or missing required scope'})
+    } finally {
+      await db.batch([sql(db,'DELETE FROM accounts WHERE id=?',account),sql(db,'DELETE FROM api_keys WHERE id=?',keyId),touchLedger(db)])
+    }
+  })
+
+  test('scopes account pages and transaction IDs to the authenticated household', async () => {
+    const db = env.DB
+    const own = await Promise.all(['000 API Alpha','000 API beta','000 API Zulu'].map((name)=>saveAccount(db,{name,type:'depository',currency:'VND'})))
+    const other = await saveAccount(db,{name:'000 API A foreign household',type:'depository',currency:'VND'})
+    const foreignFamily = crypto.randomUUID()
+    const foreignEntry = await saveTransaction(db,{account_id:other,name:'Foreign transaction',amount:'100',currency:'VND',date:today()})
+    const foreignId = (await first<{transaction_id:string}>(db,'SELECT transaction_id FROM entries WHERE id=?',foreignEntry))!.transaction_id
+    const category = await saveLabel(db,'categories',{name:'Foreign API category',classification:'expense'})
+    const key = 'api-family-boundary-key'
+    const keyId = 'api-family-boundary-test'
+    const headers = {'X-Api-Key':key}
+    await db.batch([sql(db,'UPDATE accounts SET family_id=? WHERE id=?',foreignFamily,other),
+      sql(db,'UPDATE categories SET family_id=? WHERE id=?',foreignFamily,category),
+      sql(db,'INSERT INTO api_keys(digest,id,user_id,name,scope) VALUES (?,?,?,?,?)',await digest(key),keyId,'owner','API scope','read_write'),touchLedger(db)])
+    try {
+      const accounts = await app.fetch(host+'/api/v1/accounts.json?per_page=3',{headers})
+      expect(accounts.status).toBe(200)
+      const data = await accounts.json<{accounts:{name:string}[]}>()
+      expect(data.accounts.map(({name})=>name)).toEqual(['000 API Alpha','000 API Zulu','000 API beta'])
+      const transactions = await app.fetch(host+`/api/v1/transactions?account_id=${other}`,{headers})
+      expect(await transactions.json()).toMatchObject({transactions:[],pagination:{total_count:0}})
+      for (const method of ['GET','PATCH','DELETE']) {
+        const response = await app.fetch(host+`/api/v1/transactions/${foreignId}`,{method,headers})
+        expect(response.status).toBe(404)
+        expect(await response.json()).toEqual({error:'not_found',message:'Transaction not found'})
+      }
+      expect(await first(db,'SELECT name FROM entries WHERE id=?',foreignEntry)).toEqual({name:'Foreign transaction'})
+      const outsideAccount = await json('/api/v1/transactions',{transaction:{account_id:other,name:'Unowned account',date:today()}},headers)
+      expect(outsideAccount.status).toBe(404)
+      const outsideCategory = await json('/api/v1/transactions',{transaction:{account_id:own[0],category_id:category,name:'Unowned category',date:today()}},headers)
+      expect(outsideCategory.status).toBe(422)
+      expect(await outsideCategory.json()).toMatchObject({error:'validation_failed',errors:['Category not found.']})
+    } finally {
+      await db.batch([sql(db,'DELETE FROM accounts WHERE id IN (SELECT value FROM json_each(?))',JSON.stringify([...own,other])),
+        sql(db,'DELETE FROM categories WHERE id=?',category),sql(db,'DELETE FROM api_keys WHERE id=?',keyId),touchLedger(db)])
+    }
   })
 
   test('reconciles balances through preview and confirmation routes', async () => {
@@ -859,6 +1530,57 @@ describe('iFinance in the Workers runtime', () => {
       .toEqual({ date:today(), amount:'2000', notes:'Saved independently' })
   })
 
+  test('redirects Turbo valuation creates back to Activity and updates the drawer and row on edits', async () => {
+    const db = env.DB
+    const account = await saveAccount(db,{name:'Turbo valuation fixture',type:'depository',currency:'VND',opening_balance:'100000'})
+    const activity = `/accounts/${account}?tab=activity`
+    const headers = {Cookie:owner,Origin:host,Referer:host+activity,Accept:'text/vnd.turbo-stream.html, text/html'}
+    const submit = (path:string,method:string,fields:Record<string,string>,extra:Record<string,string>={})=>app.fetch(host+path,{
+      method,redirect:'manual',headers:{...headers,...extra},body:new URLSearchParams(fields),
+    })
+
+    try {
+      const created = await submit('/valuations','POST',{'entry[account_id]':account,'entry[date]':today(),'entry[amount]':'150000'},{'Turbo-Frame':'modal'})
+      expect(created.status).toBe(200)
+      expect(created.headers.get('Content-Type')).toContain('text/vnd.turbo-stream.html')
+      expect(await created.text()).toContain(`action="redirect" target="${activity}&amp;notice=Account+updated"`)
+      const row = (await first<{id:string;valuation_id:string}>(db,"SELECT id,valuation_id FROM entries WHERE account_id=? AND valuation_type='reconciliation'",account))!
+      const path = `/valuations/${row.id}`
+      const drawer = await app.fetch(host+path,{headers:{Cookie:owner,'Turbo-Frame':'drawer'}})
+      expect(await drawer.text()).toContain(`<header id="header_entry_${row.id}"`)
+
+      const movedDate = shiftDate(today(),-1)
+      const preview = await submit(`${path}/confirm_update`,'POST',{'entry[date]':movedDate,'entry[amount]':'175000'},{'Turbo-Frame':'modal'})
+      expect(await preview.text()).toContain('turbo:submit-end-&gt;DS--dialog#closeOnSuccess')
+      const updated = await submit(path,'PATCH',{'entry[date]':movedDate,'entry[amount]':'175000'})
+      expect(updated.status).toBe(200)
+      expect(updated.headers.get('Content-Type')).toContain('text/vnd.turbo-stream.html')
+      const replacement = await updated.text()
+      expect(replacement).toContain(`action="replace" target="header_entry_${row.id}"`)
+      expect(replacement).toContain(`action="replace" target="entry_${row.id}"`)
+      expect(replacement).toContain(`id="valuation_${row.valuation_id}"`)
+      expect(replacement.match(/175\.000 ₫/g)).toHaveLength(2)
+
+      const accountPageId = `account_${account}_container`
+      const page = await app.fetch(host+activity,{headers:{Cookie:owner,'Turbo-Frame':accountPageId}})
+      const refreshedPage = await page.text()
+      expect(refreshedPage).toMatch(/^<div[^>]+id="account_[^"]+_container"/)
+      expect(refreshedPage).toContain(`id="entries_${movedDate}_account_${account}"`)
+      expect(refreshedPage).toContain('175.000 ₫')
+
+      const notes = await submit(path,'PATCH',{'entry[date]':today(),'entry[notes]':'  Saved on blur  '},{'Turbo-Frame':'drawer'})
+      expect(notes.status).toBe(200)
+      expect(await notes.text()).toContain(`action="replace" target="entry_${row.id}"`)
+      expect(await first(db,'SELECT date,amount,notes FROM entries WHERE id=?',row.id))
+        .toEqual({date:movedDate,amount:'175000',notes:'  Saved on blur  '})
+      const removed = await submit(path,'DELETE',{})
+      expect(removed.status).toBe(303)
+      expect(removed.headers.get('Location')).toBe(`${activity}&notice=Entry+deleted`)
+    } finally {
+      await db.batch([sql(db,'DELETE FROM accounts WHERE id=?',account),touchLedger(db)])
+    }
+  })
+
   test('adjusts cash opening anchors by delta when reconciling depository and card accounts', async () => {
     const checking=await form('/depositories',{'account[name]':'Cash anchor fixture','account[balance]':'1000','account[currency]':'VND'},owner)
     const card=await form('/credit_cards',{'account[name]':'Card anchor fixture','account[balance]':'1000','account[currency]':'VND'},owner)
@@ -877,6 +1599,79 @@ describe('iFinance in the Workers runtime', () => {
     const report=await env.COMPUTE.getByName('report').report()
     expect(report.accounts.find((account)=>account.id===checkingId)?.balance).toBe('1000')
     expect(report.accounts.find((account)=>account.id===cardId)?.balance).toBe('1000')
+  })
+
+  test('edits credit card details with Rails decimal precision and saves reconciliation atomically', async () => {
+    const db = env.DB
+    const newCard = await app.fetch(host+'/credit_cards/new',{headers:{Cookie:owner,'Turbo-Frame':'modal'}})
+    expect(newCard.status).toBe(200)
+    const markup = await newCard.text()
+    expect(markup).toContain('Enter credit card details')
+    expect(markup).toContain('Available credit')
+    expect(markup).toContain('Minimum payment')
+    expect(markup).toMatch(/name="account\[accountable_attributes\]\[apr\]"[^>]*step="0\.01"/)
+    expect(markup).toMatch(/name="account\[accountable_attributes\]\[expiration_date\]" type="date"/)
+
+    const created = await form('/credit_cards',{
+      'account[name]':'Card form validation fixture','account[balance]':'1000','account[currency]':'USD',
+      'account[accountable_attributes][available_credit]':'5000.126','account[accountable_attributes][minimum_payment]':'25.505',
+      'account[accountable_attributes][apr]':'15.985','account[accountable_attributes][expiration_date]':'2030-12-01',
+      'account[accountable_attributes][annual_fee]':'99.005',
+    },owner)
+    expect(created.status).toBe(303)
+    const id = created.headers.get('Location')!.split('?')[0].split('/').at(-1)!
+    try {
+      const stored = (await first<{accountable_id:string;details:string}>(db,'SELECT accountable_id,details FROM accounts WHERE id=?',id))!
+      expect(JSON.parse(stored.details)).toMatchObject({available_credit:'5000.13',minimum_payment:'25.51',apr:'15.99',
+        expiration_date:'2030-12-01',annual_fee:'99.01'})
+      const editor = await app.fetch(host+`/credit_cards/${id}/edit`,{headers:{Cookie:owner,'Turbo-Frame':'modal'}})
+      expect(await editor.text()).toContain(`name="account[accountable_attributes][id]" value="${stored.accountable_id}"`)
+      await saveValuation(db,{account_id:id,date:shiftDate(today(),-1),amount:'1500'})
+
+      const accountPage = `/accounts/${id}?per_page=10`
+      const patch = (fields:Record<string,string>) => app.fetch(host+`/credit_cards/${id}`,{method:'PATCH',redirect:'manual',
+        headers:{Cookie:owner,Origin:host,Referer:host+accountPage,'Turbo-Frame':'modal'},
+        body:new URLSearchParams({'account[accountable_attributes][id]':stored.accountable_id,...fields})})
+      const invalid = await patch({'account[name]':'Uncommitted name','account[balance]':'2000','account[accountable_attributes][expiration_date]':'2030-02-30'})
+      expect(invalid.status).toBe(422)
+      const retry = await invalid.text()
+      expect(retry).toContain('Enter a valid date in YYYY-MM-DD format.')
+      expect(retry).toContain('value="2030-02-30"')
+      expect(await first(db,'SELECT name FROM accounts WHERE id=?',id)).toEqual({name:'Card form validation fixture'})
+      expect(await first(db,"SELECT id FROM ledger WHERE account_id=? AND kind='valuation' AND date=?",id,today())).toBeNull()
+
+      const updated = await patch({'account[name]':'Updated credit card','account[balance]':'2000','account[currency]':'VND',
+        'account[accountable_attributes][apr]':'14.995','account[accountable_attributes][expiration_date]':'','account[accountable_attributes][annual_fee]':'0'})
+      expect(updated.headers.get('Location')).toBe(accountPage+'&notice=Credit+card+account+updated')
+      expect(await first(db,'SELECT name,currency,opening_balance FROM accounts WHERE id=?',id))
+        .toEqual({name:'Updated credit card',currency:'USD',opening_balance:'1000'})
+      expect(await first(db,"SELECT amount,valuation_type FROM ledger WHERE account_id=? AND kind='valuation' AND date=?",id,today()))
+        .toEqual({amount:'2000',valuation_type:'reconciliation'})
+      const archive = unzipSync(await buildFamilyArchive(db,new Date().toISOString(),{}))
+      const saved = strFromU8(archive['all.ndjson']).trim().split('\n').map((line)=>JSON.parse(line))
+        .find((record)=>record.type==='Account' && record.data.id===id)
+      expect(saved.data.accountable).toMatchObject({id:stored.accountable_id,available_credit:'5000.13',minimum_payment:'25.51',
+        apr:'15.0',expiration_date:null,annual_fee:'0.0',locked_attributes:{annual_fee:expect.any(String)}})
+    } finally {
+      await db.batch([sql(db,'DELETE FROM accounts WHERE id=?',id),touchLedger(db)])
+    }
+  })
+
+  test('rebuilds a missing credit card opening anchor from the ledger delta', async () => {
+    const db = env.DB
+    const day = shiftDate(today(),-1200)
+    const id = await saveAccount(db,{name:'Legacy card without anchor',type:'credit_card',currency:'VND',opening_balance:'9999'},undefined,{createOpeningAnchor:false})
+    try {
+      await saveTransaction(db,{account_id:id,name:'Legacy card expense',date:day,amount:'100',currency:'VND'})
+      const target = await form(`/credit_cards/${id}`,{'account[balance]':'200'},owner)
+      expect(target.status).toBe(303)
+      expect(await first(db,"SELECT amount,date FROM ledger WHERE account_id=? AND valuation_type='opening_anchor'",id))
+        .toEqual({amount:'100',date:shiftDate(day,-1)})
+      const [balance] = await env.COMPUTE.getByName('report').accountsById([id])
+      expect(balance.balance).toBe('200')
+    } finally {
+      await db.batch([sql(db,'DELETE FROM accounts WHERE id=?',id),touchLedger(db)])
+    }
   })
 
   test('lists Rails holding metrics, links to a drawer and deletes only that account and security’s trades', async () => {
@@ -952,10 +1747,188 @@ describe('iFinance in the Workers runtime', () => {
     }
   })
 
+  test('keeps quote currencies independent from security defaults and uses the same quote in holdings and trade drawers', async () => {
+    const db = env.DB
+    const account = await saveAccount(db,{name:'Portfolio with independent quote currency',type:'investment',currency:'VND',opening_balance:'1000000'})
+    const day = today()
+    const ticker = 'QUOTECURRENCY'
+    await saveSecurity(db,{ticker,name:'Independent quote currency',currency:'USD'})
+    const security = (await first<{id:string}>(db,'SELECT id FROM securities WHERE ticker=?',ticker))!.id
+    const previous = await first<{rate:string}>(db,"SELECT rate FROM exchange_rates WHERE from_currency='USD' AND to_currency='VND' AND date=?",day)
+    const compute = env.COMPUTE.getByName('report')
+    const quote = (price:string,currency?:string,date=day)=>form('/security_prices',{
+      security_id:security,date,price,...(currency?{currency}:{}),
+    },owner)
+    const currentPosition = async()=> (await compute.report()).accounts.find(({id})=>id===account)?.holdings[0]
+
+    try {
+      expect((await form('/exchange_rates',{from_currency:'USD',to_currency:'VND',date:day,rate:'25000'},owner)).status).toBe(303)
+      await saveTrade(db,{account_id:account,security_id:security,side:'buy',date:shiftDate(day,-2),quantity:'2',price:'100000',currency:'VND'})
+      const entry = (await first<{id:string}>(db,"SELECT id FROM entries WHERE account_id=? AND kind='trade'",account))!.id
+      expect((await quote('10')).status).toBe(303)
+      expect(await currentPosition()).toMatchObject({quantity:'2',price:'250000',value:'500000',currency:'VND'})
+
+      expect((await quote('12','VND')).status).toBe(303)
+      expect((await form(`/securities/${security}`,{ticker,name:'Independent quote currency',currency:'GBP'},owner)).status).toBe(303)
+      expect((await quote('1',undefined,shiftDate(day,-1))).status).toBe(303)
+      expect(await rows(db,'SELECT date,currency,price,quote_rank FROM market_prices WHERE security_id=? ORDER BY date,quote_rank',security)).toEqual([
+        {date:shiftDate(day,-1),currency:'GBP',price:'1',quote_rank:1},
+        {date:day,currency:'USD',price:'10',quote_rank:1},
+        {date:day,currency:'VND',price:'12',quote_rank:2},
+      ])
+      expect(await currentPosition()).toMatchObject({price:'250000',value:'500000'})
+      const holdingPage = await (await web(`/holdings/${account}~${security}`,owner)).text()
+      const tradePage = await (await web(`/trades/${entry}`,owner)).text()
+      for (const markup of [holdingPage,tradePage]) expect(markup).toContain(formatMoney('10','USD'))
+      expect(holdingPage).toMatch(/Average Cost<\/dt><dd[^>]*>100\.000 ₫<\/dd>/)
+      expect(holdingPage).toContain('150.0%')
+      const investments = await (await web('/investments',owner)).text()
+      expect(investments).toContain('Quote currency')
+      expect(investments).toContain(formatMoney('12','VND'))
+
+      expect((await quote('0','USD')).status).toBe(303)
+      expect(await currentPosition()).toMatchObject({quantity:'2',price:'0',value:'0'})
+      expect(await rows(db,'SELECT currency,price FROM market_prices WHERE security_id=? AND date=? ORDER BY quote_rank',security,day))
+        .toEqual([{currency:'USD',price:'0'},{currency:'VND',price:'12'}])
+      const worthless = await (await web(`/holdings?account_id=${account}`,owner)).text()
+      expect(worthless).toContain('(-100.0%)')
+      expect(worthless).not.toContain('Missing data')
+      expect((await quote('0','EUR')).status).toBe(303)
+      expect(await first(db,'SELECT currency,price FROM market_prices WHERE security_id=? AND date=? AND quote_rank=1',security,day))
+        .toEqual({currency:'EUR',price:'0'})
+    } finally {
+      await db.batch([
+        sql(db,'DELETE FROM accounts WHERE id=?',account),sql(db,'DELETE FROM securities WHERE id=?',security),
+        previous ? sql(db,"UPDATE exchange_rates SET rate=? WHERE from_currency='USD' AND to_currency='VND' AND date=?",previous.rate,day)
+          : sql(db,"DELETE FROM exchange_rates WHERE from_currency='USD' AND to_currency='VND' AND date=?",day),
+        touchLedger(db),
+      ])
+    }
+  })
+
+  test('mirrors the Rails account picker and form steps for cash, investments, crypto and other accounts', async () => {
+    const modal = (path:string) => app.fetch(host+path,{headers:{Cookie:owner,'Turbo-Frame':'modal'}})
+    const picker = await modal('/accounts/new')
+    expect(picker.status).toBe(200)
+    const choices = await picker.text()
+    expect(choices).toContain('What would you like to add?')
+    expect(choices).toContain('data-controller="list-keyboard-navigation"')
+    expect([...choices.matchAll(/href="\/([a-z_]+)\/new\?step=method_select/g)].map((match)=>match[1])).toEqual([
+      'depositories','investments','cryptos','properties','vehicles','credit_cards','loans','other_assets','other_liabilities',
+    ])
+    const importPath = '/imports?import%5Btype%5D=AccountImport'
+    expect(choices).toContain(`method="post" action="${importPath}" data-turbo-frame="_top"`)
+    const imported = await form(importPath,{},owner)
+    expect(imported.status).toBe(303)
+    const importId = imported.headers.get('Location')!.split('/')[2]
+    try {
+      expect(imported.headers.get('Location')).toBe(`/imports/${importId}/upload`)
+      expect(await first(env.DB,'SELECT kind,status FROM imports WHERE id=?',importId)).toEqual({kind:'accounts',status:'draft'})
+    } finally {
+      await sql(env.DB,'DELETE FROM imports WHERE id=?',importId).run()
+    }
+    const assetChoices = await (await modal('/accounts/new?classification=asset&return_to=%2Ftransactions')).text()
+    expect(assetChoices).toContain('href="/other_assets/new?step=method_select&amp;return_to=%2Ftransactions"')
+    expect(assetChoices).not.toContain('/other_liabilities/new')
+    expect(assetChoices).not.toContain('Import accounts')
+
+    for (const [path,type,heading,subtypePrompt] of [
+      ['depositories','Depository','Enter account balance','Select account type'],
+      ['investments','Investment','Enter account balance','Select investment type'],
+      ['cryptos','Crypto','Enter account balance',null],
+      ['other_assets','OtherAsset','Enter asset details',null],
+      ['other_liabilities','OtherLiability','Enter liability details',null],
+    ] as const) {
+      const firstStep = await modal(`/${path}/new?step=method_select&return_to=%2Ftransactions`)
+      expect(firstStep.status).toBe(200)
+      const firstMarkup = await firstStep.text()
+      let editor = firstMarkup
+      if (type==='Depository' || type==='Investment' || type==='Crypto') {
+        expect(firstMarkup).toContain('How would you like to add it?')
+        expect(firstMarkup).toContain(`href="/${path}/new?return_to=%2Ftransactions"`)
+        expect(firstMarkup).toContain('href="/accounts/new?return_to=%2Ftransactions"')
+        editor = await (await modal(`/${path}/new?return_to=%2Ftransactions`)).text()
+      } else {
+        expect(firstMarkup).not.toContain('How would you like to add it?')
+      }
+      expect(editor).toContain(heading)
+      expect(editor).toContain(`name="account[accountable_type]" value="${type}"`)
+      expect(editor).toContain('name="account[return_to]" value="/transactions"')
+      expect(editor).toContain('Create Account')
+      if (subtypePrompt) {
+        expect(editor).toContain(`<option value="">${subtypePrompt}</option>`)
+        expect(editor).toContain('<option value="">None</option>')
+      } else {
+        expect(editor).not.toContain('name="account[subtype]"')
+      }
+    }
+  })
+
+  test('saves ordinary account forms with household currency and Rails balance semantics', async () => {
+    const db = env.DB
+    const prior = await first<{currency:string}>(db,'SELECT currency FROM family_preferences WHERE id=1')
+    const ids: string[] = []
+    try {
+      await sql(db,"UPDATE family_preferences SET currency='USD' WHERE id=1").run()
+      expect(await (await web('/depositories/new',owner)).text()).toMatch(/<option value="USD" selected="">USD<\/option>/)
+      const created = await form('/depositories',{
+        'account[name]':'Manual cash parity','account[balance]':'1000','account[subtype]':'checking',
+      },owner)
+      expect(created.status).toBe(303)
+      expect(created.headers.get('Location')).toContain('notice=Depository+account+created')
+      const cashId = created.headers.get('Location')!.split('?')[0].split('/').pop()!
+      ids.push(cashId)
+      const cash = await first<{currency:string;subtype:string;accountable_updated_at:string}>(db,
+        'SELECT currency,subtype,accountable_updated_at FROM accounts WHERE id=?',cashId)
+      expect(cash).toMatchObject({currency:'USD',subtype:'checking'})
+      await saveTransaction(db,{name:'Cash withdrawal',account_id:cashId,date:today(),amount:'50',currency:'USD'})
+      const patchCash = (fields:Record<string,string>)=>app.fetch(host+`/depositories/${cashId}`,{
+        method:'PATCH',redirect:'manual',headers:{Origin:host,Cookie:owner,Referer:host+'/accounts?source=cash','Turbo-Frame':'modal'},
+        body:new URLSearchParams(fields),
+      })
+      const invalid = await patchCash({'account[name]':'','account[balance]':'900','account[subtype]':'savings'})
+      expect(invalid.status).toBe(422)
+      expect(await invalid.text()).toMatch(/name="account\[balance\]"[^>]*value="900\.00"/)
+      expect(await first(db,'SELECT name,opening_balance,subtype FROM accounts WHERE id=?',cashId))
+        .toEqual({name:'Manual cash parity',opening_balance:'1000',subtype:'checking'})
+      const updated = await patchCash({'account[name]':'Renamed cash','account[balance]':'900','account[currency]':'EUR','account[subtype]':'savings'})
+      expect(updated.status).toBe(303)
+      expect(updated.headers.get('Location')).toBe('/accounts?source=cash&notice=Depository+account+updated')
+      expect(await first(db,'SELECT currency,subtype,accountable_updated_at FROM accounts WHERE id=?',cashId))
+        .toMatchObject({...cash,subtype:'savings'})
+      expect(await rows(db,"SELECT name,amount,valuation_type FROM ledger WHERE account_id=? AND kind='valuation'",cashId))
+        .toEqual([{name:'Opening balance',amount:'950',valuation_type:'opening_anchor'}])
+
+      for (const [path,openName,changeName] of [
+        ['investments','Opening account value','Manual value update'],
+        ['cryptos','Opening account value','Manual value update'],
+        ['other_assets','Opening account value','Manual value update'],
+        ['other_liabilities','Opening balance','Manual balance update'],
+      ] as const) {
+        const result = await form(`/${path}`,{'account[name]':`Parity ${path}`,'account[balance]':'500','account[currency]':'VND'},owner)
+        expect(result.status).toBe(303)
+        const id = result.headers.get('Location')!.split('?')[0].split('/').pop()!
+        ids.push(id)
+        expect((await form(`/${path}/${id}`,{'account[balance]':'500'},owner)).status).toBe(303)
+        expect(await rows(db,"SELECT name,amount,valuation_type FROM ledger WHERE account_id=? AND kind='valuation' ORDER BY date",id)).toEqual([
+          {name:openName,amount:'500',valuation_type:'opening_anchor'}, {name:changeName,amount:'500',valuation_type:'reconciliation'},
+        ])
+      }
+    } finally {
+      await db.batch([sql(db,'UPDATE family_preferences SET currency=? WHERE id=1',prior!.currency),
+        ...ids.map((id)=>sql(db,'DELETE FROM accounts WHERE id=?',id)),touchLedger(db)])
+    }
+  })
+
   test('creates properties through Rails overview, value and address steps', async () => {
-    const formPage=await web('/properties/new',owner)
+    const modal = (path:string) => app.fetch(host+path,{headers:{Cookie:owner,'Turbo-Frame':'modal'}})
+    const formPage=await modal('/properties/new?step=method_select')
     expect(formPage.status).toBe(200)
-    expect(await formPage.text()).toContain('Property type')
+    const newDetails = await formPage.text()
+    expect(newDetails).toContain('Property type')
+    expect(newDetails).toContain('placeholder="Vacation home"')
+    expect(newDetails).toContain('<option value="sqft" selected="">Square Feet</option>')
+    expect(newDetails).not.toContain('Add manually')
     const created=await form('/properties',{
       'account[name]':'Hanoi home','account[subtype]':'single_family_home',
       'account[accountable_attributes][year_built]':'2010','account[accountable_attributes][area_value]':'90',
@@ -968,7 +1941,12 @@ describe('iFinance in the Workers runtime', () => {
     expect(await first(env.DB,'SELECT opening_date FROM accounts WHERE id=?',accountId)).toEqual({opening_date:today()})
     expect(await first(env.DB,"SELECT COUNT(*) AS count FROM entries WHERE account_id=? AND kind='valuation' AND valuation_type='opening_anchor'",accountId))
       .toEqual({count:0})
-    expect((await web(`/properties/${accountId}/balances`,owner)).status).toBe(200)
+    const propertyPath = `/properties/${accountId}`
+    const balanceForm = await modal(`${propertyPath}/balances`)
+    expect(balanceForm.status).toBe(200)
+    const balanceMarkup = await balanceForm.text()
+    expect(balanceMarkup).toContain('Estimated market value')
+    expect(balanceMarkup).toContain('role="tooltip"')
     const value=await form(`/properties/${accountId}/update_balances`,{'account[balance]':'2500000000'},owner)
     expect(value.headers.get('location')).toBe(`/properties/${accountId}/address`)
     expect(await first(env.DB,"SELECT amount FROM entries WHERE account_id=? AND kind='valuation' AND valuation_type='reconciliation'",accountId))
@@ -980,7 +1958,9 @@ describe('iFinance in the Workers runtime', () => {
     await sql(env.DB,'INSERT INTO api_keys(digest,id,user_id,name,scope) VALUES (?,?,?,?,?)',await digest(apiKey),'draft-account-list','owner','Draft account list','read').run()
     const accountList=await app.fetch(host+'/api/v1/accounts',{headers:{'X-Api-Key':apiKey}})
     expect((await accountList.json<{accounts:{id:string}[]}>()).accounts.some((account)=>account.id===accountId)).toBe(true)
-    expect((await web(`/properties/${accountId}/address`,owner)).status).toBe(200)
+    const addressForm = await modal(`${propertyPath}/address`)
+    expect(addressForm.status).toBe(200)
+    expect(await addressForm.text()).toMatch(/<form[^>]+data-turbo-frame="_top"/)
     const address=await form(`/properties/${accountId}/update_address`,{
       'property[address_attributes][line1]':'12 Example Street','property[address_attributes][locality]':'Hà Nội',
       'property[address_attributes][region]':'Hoàn Kiếm','property[address_attributes][postal_code]':'100000',
@@ -992,6 +1972,45 @@ describe('iFinance in the Workers runtime', () => {
     })
     const report=await env.COMPUTE.getByName('report').report()
     expect(report.accounts.find((account)=>account.id===accountId)?.balance).toBe('2500000000')
+
+    const overviewPath = `/accounts/${accountId}?tab=overview`
+    const overview = async () => (await web(overviewPath,owner)).text()
+    expect(await overview()).toMatch(/Purchase Price<\/h4><div[^>]*>2\.500\.000\.000 ₫/)
+    await saveValuation(env.DB,{account_id:accountId,date:shiftDate(today(),-1),amount:'2200000000'})
+    const patch = (path:string,fields:Record<string,string>,accept?:string) => app.fetch(host+propertyPath+path,{
+      method:'PATCH',redirect:'manual',headers:{Origin:host,Cookie:owner,'Turbo-Frame':'modal',...(accept?{Accept:accept}:{})},
+      body:new URLSearchParams(fields),
+    })
+    const rejected = await patch('',{'account[name]':'Uncommitted name','account[accountable_attributes][year_built]':'2147483648'})
+    expect(rejected.status).toBe(422)
+    expect(await rejected.text()).toContain('value="2147483648"')
+    expect(await first(env.DB,'SELECT name FROM accounts WHERE id=?',accountId)).toEqual({name:'Hanoi home'})
+    const renamed = await patch('',{'account[name]':'Hanoi renovated home','account[subtype]':'condo',
+      'account[accountable_attributes][area_value]':'92','account[accountable_attributes][purchase_price]':'2'})
+    expect(renamed.status).toBe(200)
+    expect(await renamed.text()).toContain('Property details updated successfully.')
+    expect(await first(env.DB,'SELECT subtype FROM accounts WHERE id=?',accountId)).toEqual({subtype:'condo'})
+
+    const invalidBalance = await patch('/update_balances',{'account[balance]':'invalid amount'})
+    expect(invalidBalance.status).toBe(422)
+    expect(await invalidBalance.text()).toContain('value="invalid amount"')
+    expect(await first(env.DB,'SELECT amount FROM ledger WHERE account_id=? AND date=?',accountId,today())).toEqual({amount:'2500000000'})
+    const revalued = await patch('/update_balances',{'account[balance]':'2750000000','account[currency]':'USD'})
+    expect(revalued.status).toBe(200)
+    expect(await revalued.text()).toContain('Balance updated successfully.')
+    expect(await first(env.DB,'SELECT amount,currency FROM ledger WHERE account_id=? AND date=?',accountId,today())).toEqual({amount:'2750000000',currency:'VND'})
+
+    const updatedAddress = await patch('/update_address',{'property[address_attributes][line2]':'Unit 4',
+      'property[address_attributes][postal_code]':'0100000'},'text/vnd.turbo-stream.html')
+    expect(updatedAddress.status).toBe(200)
+    expect(await updatedAddress.text()).toContain('Address updated successfully.')
+    const after = await overview()
+    expect(after).toContain('12 Example Street Unit 4, Hà Nội, Hoàn Kiếm 100000 Vietnam')
+    expect(after).toMatch(/Market Value<\/h4><div[^>]*>2\.750\.000\.000 ₫/)
+    expect(after).toMatch(/Purchase Price<\/h4><div[^>]*>2\.200\.000\.000 ₫/)
+    expect(after).toMatch(/Living Area<\/h4><div[^>]*>92 sqm/)
+    expect(after).toMatch(/color: var\(--color-success\)[^>]*><span>550\.000\.000 ₫<\/span><span[^>]*>\(25\.0%\)/)
+
     const disable=await app.fetch(host+`/accounts/${accountId}/toggle_active`,{method:'PATCH',redirect:'manual',headers:{Origin:host,Cookie:owner}})
     expect(disable.status).toBe(303)
     expect(await first(env.DB,'SELECT status FROM accounts WHERE id=?',accountId)).toEqual({status:'disabled'})
@@ -1005,18 +2024,64 @@ describe('iFinance in the Workers runtime', () => {
     expect(await first(env.DB,'SELECT status FROM accounts WHERE id=?',accountId)).toEqual({status:'active'})
   })
 
-  test('creates a new transfer match from a transaction', async () => {
+  test('uses the property address Turbo redirect when activating a draft', async () => {
+    const created = await form('/properties',{'account[name]':'Turbo address property'},owner)
+    expect(created.status).toBe(303)
+    const id = created.headers.get('location')!.split('/')[2]
+    try {
+      expect((await form(`/properties/${id}/update_balances`,{'account[balance]':''},owner)).headers.get('Location')).toBe(`/properties/${id}/address`)
+      expect(await first(env.DB,'SELECT amount FROM entries WHERE account_id=?',id)).toEqual({amount:'0'})
+      const saved = await app.fetch(host+`/properties/${id}/update_address`,{method:'PATCH',redirect:'manual',
+        headers:{Origin:host,Cookie:owner,Accept:'text/vnd.turbo-stream.html'},
+        body:new URLSearchParams({'property[address_attributes][line1]':'123 Example Road'}),
+      })
+      expect(saved.status).toBe(200)
+      expect(saved.headers.get('content-type')).toContain('text/vnd.turbo-stream.html')
+      expect(await saved.text()).toContain(`action="redirect" target="/accounts/${id}"`)
+      expect(await first(env.DB,'SELECT status,active FROM accounts WHERE id=?',id)).toEqual({status:'active',active:1})
+      await sql(env.DB,"UPDATE accounts SET details=json_remove(details,'$.line1','$.address_set') WHERE id=?",id).run()
+      const withoutAddress = await app.fetch(host+`/properties/${id}/address`,{headers:{Cookie:owner,'Turbo-Frame':'modal'}})
+      expect(withoutAddress.status).toBe(200)
+      expect(await withoutAddress.text()).not.toMatch(/<form[^>]+data-turbo-frame="_top"/)
+    } finally {
+      await env.DB.batch([sql(env.DB,'DELETE FROM accounts WHERE id=?',id),touchLedger(env.DB)])
+    }
+  })
+
+  test('creates and confirms a counterpart atomically when two matcher requests race', async () => {
     const fromId=await saveAccount(env.DB,{name:'Transfer source',type:'depository',opening_balance:'1000000000',currency:'VND',opening_date:'2024-01-01'})
     const toId=await saveAccount(env.DB,{name:'Transfer destination',type:'depository',opening_balance:'0',currency:'VND',opening_date:'2024-01-01'})
     const expense=await form('/transactions',{name:'Transfer candidate',account_id:fromId,date:today(),amount:'987654321',nature:'expense'},owner)
     const entryId=expense.headers.get('location')!.split('/').pop()!
     expect(expense.status).toBe(303)
-    expect((await form(`/transactions/${entryId}/transfer_match`,{
-      'transfer_match[method]':'new','transfer_match[target_account_id]':toId,
-    },owner)).status).toBe(303)
-    expect(await first(env.DB,"SELECT COUNT(*) AS count FROM entries WHERE transfer_id IS NOT NULL AND kind='transfer' AND account_id IN (?,?)",fromId,toId)).toEqual({count:2})
-    expect(await first(env.DB,"SELECT status FROM transfers WHERE id=(SELECT transfer_id FROM entries WHERE id=?)",entryId))
-      .toEqual({status:'pending'})
+    const path=`/transactions/${entryId}/transfer_match`
+    const drawer=await web(`/transactions/${entryId}`,owner)
+    expect(await drawer.text()).toContain(`href="${path}/new"`)
+    const modal=await app.fetch(host+path+'/new',{headers:{Cookie:owner,'Turbo-Frame':'modal'}})
+    const markup=await modal.text()
+    expect(modal.status).toBe(200)
+    expect(markup).toContain('<turbo-frame id="modal">')
+    expect(markup).toContain('From account: Transfer source')
+    expect(markup).toContain('name="transfer_match[method]" value="new"')
+    const body={'transfer_match[method]':'new','transfer_match[target_account_id]':toId}
+    const returnTo=`/accounts/${fromId}?tab=activity`
+    const requests=await Promise.all(Array.from({length:2},()=>app.fetch(host+path,{
+      method:'POST', redirect:'manual', headers:{Cookie:owner,Origin:host,Referer:host+returnTo,Accept:'text/vnd.turbo-stream.html, text/html'},
+      body:new URLSearchParams(body),
+    })))
+    expect(requests.map(({ status })=>status).sort()).toEqual([303,409])
+    const success=requests.find(({ status })=>status===303)!
+    expect(success.headers.get('location')).toBe(returnTo+'&notice=Transfer+created')
+    const conflict=requests.find(({ status })=>status===409)!
+    expect(conflict.headers.get('content-type')).toContain('text/vnd.turbo-stream.html')
+    expect(await conflict.text()).toContain('target="modal"')
+    const legs=await rows(env.DB,`SELECT account_id,name,amount,kind FROM entries WHERE account_id IN (?,?) AND kind<>'valuation' ORDER BY amount_key`,fromId,toId)
+    expect(legs).toEqual([{account_id:toId,name:'Transfer to Transfer destination',amount:'-987654321',kind:'transfer'},
+      {account_id:fromId,name:'Transfer candidate',amount:'987654321',kind:'transfer'}])
+    expect(await first(env.DB,"SELECT status,outflow_entry_id FROM transfers WHERE id=(SELECT transfer_id FROM entries WHERE id=?)",entryId))
+      .toEqual({status:'confirmed',outflow_entry_id:entryId})
+    const activity=await web(returnTo,owner)
+    expect(await activity.text()).toContain('Transfer is confirmed')
   })
 
   test('auto-matches the family-wide candidate set by date distance before consuming pairs', async () => {
@@ -1229,12 +2294,19 @@ describe('iFinance in the Workers runtime', () => {
     ]))
   })
 
-  test('preserves original and current principal when creating a loan', async () => {
+  test('keeps loan principal history and shows the Rails monthly payment and term', async () => {
+    const newLoan = await app.fetch(host+'/loans/new',{headers:{Cookie:owner,'Turbo-Frame':'modal'}})
+    expect(newLoan.status).toBe(200)
+    const newMarkup = await newLoan.text()
+    expect(newMarkup).toContain('Enter loan details')
+    expect(newMarkup).toContain('Original loan balance')
+    expect(newMarkup).toContain('step="0.005"')
+    expect(newMarkup).toContain('placeholder="360"')
     const created=await form('/loans',{
       'account[name]':'Mortgage current principal','account[balance]':'450000','account[currency]':'VND',
       'account[subtype]':'mortgage','account[accountable_attributes][initial_balance]':'500000',
-      'account[accountable_attributes][interest_rate]':'5.5','account[accountable_attributes][rate_type]':'fixed',
-      'account[accountable_attributes][term_months]':'120',
+      'account[accountable_attributes][interest_rate]':'3.5','account[accountable_attributes][rate_type]':'fixed',
+      'account[accountable_attributes][term_months]':'360',
     },owner)
     expect(created.status).toBe(303)
     const accountId=created.headers.get('location')!.split('?')[0].split('/').pop()!
@@ -1243,6 +2315,123 @@ describe('iFinance in the Workers runtime', () => {
       .toEqual({amount:'450000',valuation_type:'reconciliation'})
     const report=await env.COMPUTE.getByName('report').report()
     expect(report.accounts.find((account)=>account.id===accountId)?.balance).toBe('450000')
+    const overview = `/accounts/${accountId}?tab=overview`
+    const details = await (await web(overview,owner)).text()
+    expect(details).toMatch(/Original Principal<\/dt><dd[^>]*>500\.000 ₫/)
+    expect(details).toMatch(/Remaining Principal<\/dt><dd[^>]*>450\.000 ₫/)
+    expect(details).toMatch(/Monthly Payment<\/dt><dd[^>]*>2\.245 ₫/)
+    expect(details).toContain('3.500%')
+    expect(details).toContain('30 years')
+
+    const edited = await app.fetch(host+`/loans/${accountId}/edit`,{headers:{Cookie:owner,'Turbo-Frame':'modal'}})
+    const markup = await edited.text()
+    const detailId = markup.match(/name="account\[accountable_attributes\]\[id\]" value="([^"]+)"/)?.[1]
+    expect(detailId).toBeTruthy()
+    expect(markup).toContain('Original loan balance')
+    const patch = (fields:Record<string,string>) => app.fetch(host+`/loans/${accountId}`,{method:'PATCH',redirect:'manual',
+      headers:{Origin:host,Cookie:owner,Referer:host+overview,'Turbo-Frame':'modal'},
+      body:new URLSearchParams({'account[accountable_attributes][id]':detailId!,...fields})})
+    const invalid = await patch({'account[name]':'Unexpected rename','account[balance]':'300000','account[accountable_attributes][term_months]':'11.5'})
+    expect(invalid.status).toBe(422)
+    const retry = await invalid.text()
+    expect(retry).toContain('<turbo-frame id="modal">')
+    expect(retry).toContain('Term (months) must be a whole number.')
+    expect(retry).toContain('value="11.5"')
+    expect(await first(env.DB,'SELECT name FROM accounts WHERE id=?',accountId)).toEqual({name:'Mortgage current principal'})
+    expect(await first(env.DB,"SELECT amount FROM ledger WHERE account_id=? AND valuation_type='reconciliation'",accountId)).toEqual({amount:'450000'})
+
+    const updated = await patch({'account[balance]':'400000','account[accountable_attributes][initial_balance]':'800000',
+      'account[accountable_attributes][interest_rate]':'0','account[accountable_attributes][term_months]':'11'})
+    expect(updated.headers.get('Location')).toContain(overview+'&notice=Loan+account+updated')
+    const stored = await first<{details:string}>(env.DB,'SELECT details FROM accounts WHERE id=?',accountId)
+    expect(JSON.parse(stored!.details)).toMatchObject({initial_balance:'800000',interest_rate:'0',term_months:'11'})
+    const after = await (await web(overview,owner)).text()
+    expect(after).toMatch(/Original Principal<\/dt><dd[^>]*>500\.000 ₫/)
+    expect(after).toMatch(/Remaining Principal<\/dt><dd[^>]*>400\.000 ₫/)
+    expect(after).toMatch(/Monthly Payment<\/dt><dd[^>]*>45\.455 ₫/)
+    expect(after).toContain('11 months')
+    expect(after).toContain('0.000%')
+    expect((await patch({'account[accountable_attributes][rate_type]':'variable'})).status).toBe(303)
+    const variable = await (await web(overview,owner)).text()
+    expect(variable).toMatch(/Monthly Payment<\/dt><dd[^>]*>N\/A/)
+    await saveValuation(env.DB,{account_id:accountId,date:shiftDate(today(),-1100),amount:'200000'})
+    expect(await (await web(overview,owner)).text()).toMatch(/Original Principal<\/dt><dd[^>]*>200\.000 ₫/)
+  })
+
+  test('edits vehicle details and derives purchase price and trend from valuation history', async () => {
+    const db = env.DB
+    const modal = (path:string) => app.fetch(host+path,{headers:{Cookie:owner,'Turbo-Frame':'modal'}})
+    const newVehicle = await modal('/vehicles/new?step=method_select')
+    expect(newVehicle.status).toBe(200)
+    const newMarkup = await newVehicle.text()
+    expect(newMarkup).toContain('Enter vehicle details')
+    expect(newMarkup).not.toContain('Add manually')
+    expect(newMarkup).toContain('placeholder="Toyota"')
+    expect(newMarkup).toContain('placeholder="Camry"')
+    expect(newMarkup).toMatch(/\[year\]" type="number"[^>]*min="1900"[^>]*max="\d{4}"/)
+    expect(newMarkup).toMatch(/\[mileage_value\]" type="number"[^>]*min="0"/)
+    expect(newMarkup).toContain('<option value="mi" selected="">Miles</option>')
+    expect(newMarkup).toContain('<option value="km">Kilometers</option>')
+
+    const created = await form('/vehicles', {
+      'account[name]':'Vehicle valuation fixture','account[balance]':'300000','account[currency]':'VND',
+      'account[accountable_attributes][make]':'Toyota','account[accountable_attributes][model]':'Camry',
+      'account[accountable_attributes][year]':'2020','account[accountable_attributes][mileage_value]':'15000',
+    },owner)
+    expect(created.status).toBe(303)
+    const accountId = created.headers.get('location')!.split('?')[0].split('/').pop()!
+    const overviewPath = `/accounts/${accountId}?tab=overview`
+    const opening = await first<{date:string}>(db,"SELECT date FROM ledger WHERE account_id=? AND valuation_type='opening_anchor'",accountId)
+    const before = await (await web(overviewPath,owner)).text()
+    expect(before).toMatch(/Make &amp; Model<\/h4><div[^>]*>Toyota Camry/)
+    expect(before).toMatch(/Mileage<\/h4><div[^>]*>15000 mi/)
+    expect(before).toMatch(/Purchase Price<\/h4><div[^>]*>300\.000 ₫/)
+    expect(before).toContain('(0.0%)')
+    expect(before).toContain(`href="/vehicles/${accountId}/edit"`)
+
+    const editor = await modal(`/vehicles/${accountId}/edit`)
+    expect(editor.status).toBe(200)
+    const markup = await editor.text()
+    const detailsId = markup.match(/name="account\[accountable_attributes\]\[id\]" value="([^"]+)"/)?.[1]
+    expect(detailsId).toBeTruthy()
+    expect(markup).toMatch(/\[mileage_value\]"[^>]*value="15000"/)
+    expect(markup).toContain('<option value="mi" selected="">Miles</option>')
+    const patch = (fields:Record<string,string>) => app.fetch(host+`/vehicles/${accountId}`,{
+      method:'PATCH',redirect:'manual',headers:{Origin:host,Cookie:owner,Referer:host+overviewPath,'Turbo-Frame':'modal'},
+      body:new URLSearchParams({'account[accountable_attributes][id]':detailsId!,...fields}),
+    })
+    const invalid = await patch({'account[name]':'Uncommitted vehicle','account[balance]':'240000',
+      'account[accountable_attributes][mileage_value]':'2147483648'})
+    expect(invalid.status).toBe(422)
+    const retry = await invalid.text()
+    expect(retry).toContain('Mileage is outside the supported range.')
+    expect(retry).toContain('value="2147483648"')
+    expect(await first(db,'SELECT name FROM accounts WHERE id=?',accountId)).toEqual({name:'Vehicle valuation fixture'})
+    expect(await rows(db,'SELECT amount FROM ledger WHERE account_id=?',accountId)).toEqual([{amount:'300000'}])
+
+    const updated = await patch({'account[balance]':'240000','account[currency]':'USD',
+      'account[accountable_attributes][make]':'Honda','account[accountable_attributes][model]':'Accord',
+      'account[accountable_attributes][year]':'2021','account[accountable_attributes][mileage_value]':'0',
+      'account[accountable_attributes][mileage_unit]':'km','account[accountable_attributes][purchase_price]':'320000'})
+    expect(updated.status).toBe(303)
+    expect(updated.headers.get('location')).toContain(overviewPath+'&notice=Vehicle+account+updated')
+    expect(await rows(db,'SELECT amount,currency,valuation_type FROM ledger WHERE account_id=? ORDER BY date',accountId)).toEqual([
+      {amount:'300000',currency:'VND',valuation_type:'opening_anchor'},
+      {amount:'240000',currency:'VND',valuation_type:'reconciliation'},
+    ])
+    const after = await (await web(overviewPath,owner)).text()
+    expect(after).toMatch(/Make &amp; Model<\/h4><div[^>]*>Honda Accord/)
+    expect(after).toMatch(/Year<\/h4><div[^>]*>2021/)
+    expect(after).toMatch(/Mileage<\/h4><div[^>]*>0 km/)
+    expect(after).toMatch(/Purchase Price<\/h4><div[^>]*>300\.000 ₫/)
+    expect(after).toMatch(/Current Price<\/h4><div[^>]*>240\.000 ₫/)
+    expect(after).toMatch(/color: var\(--color-destructive\)[^>]*><span>-60\.000 ₫<\/span><span[^>]*>\(-20\.0%\)/)
+
+    await saveValuation(db,{account_id:accountId,date:shiftDate(opening!.date,-1),amount:'0'})
+    const earlier = await (await web(overviewPath,owner)).text()
+    expect(earlier).toMatch(/Purchase Price<\/h4><div[^>]*>0 ₫/)
+    expect(earlier).toMatch(/Current Price<\/h4><div[^>]*>240\.000 ₫/)
+    expect(earlier).toContain('(Infinity%)')
   })
 
   test('serializes a cross-currency transfer in the inflow currency', async () => {
@@ -1277,14 +2466,49 @@ describe('iFinance in the Workers runtime', () => {
       insertEntry(env.DB,outflow,{accountId:fromId,date:today(),name:'USD transfer',amount:'100',currency:'USD'}),
       insertEntry(env.DB,inflow,{accountId:toId,date:today(),name:'VND transfer',amount:'-2520000',currency:'VND'}),
     ])
-    const candidates=await web(`/transactions/${outflow}/transfer_match/new`,owner)
+    const candidates=await app.fetch(host+`/transactions/${outflow}/transfer_match/new`,{headers:{Cookie:owner,'Turbo-Frame':'modal'}})
     expect(candidates.status).toBe(200)
-    expect(await candidates.text()).toContain('VND transfer')
+    const choices=await candidates.text()
+    expect(choices).toContain('VND transfer')
+    expect(choices).toContain('Matching method')
+    expect(choices).toContain('Match existing transaction (recommended)')
+    expect(choices).toMatch(/data-transfer-match-target="newSelect" class="hidden" disabled/)
     expect((await form(`/transactions/${outflow}/transfer_match`,{
       'transfer_match[method]':'existing','transfer_match[matched_entry_id]':inflow,
     },owner)).status).toBe(303)
     expect(await first(env.DB,'SELECT source,status FROM transfers WHERE id=(SELECT transfer_id FROM entries WHERE id=?)',outflow))
-      .toEqual({source:'match',status:'pending'})
+      .toEqual({source:'match',status:'confirmed'})
+  })
+
+  test('validates explicit existing transfer links separately from FX suggestions', async () => {
+    const db=env.DB
+    const source=await saveAccount(db,{name:'Manual match loan source',type:'loan',currency:'AUD'})
+    const target=await saveAccount(db,{name:'Manual match cash destination',type:'depository',currency:'VND'})
+    const day=today(), outflow='explicit-fx-outflow', inflow='explicit-fx-inflow', expired='explicit-fx-too-old'
+    try {
+      await db.batch([
+        insertEntry(db,outflow,{accountId:source,date:day,name:'Explicit AUD debit',amount:'22',currency:'AUD'}),
+        insertEntry(db,inflow,{accountId:target,date:day,name:'Explicit VND credit',amount:'-249999',currency:'VND'}),
+        insertEntry(db,expired,{accountId:target,date:shiftDate(day,-5),name:'Expired VND credit',amount:'-22',currency:'VND'}),
+        touchLedger(db),
+      ])
+      const path=`/transactions/${outflow}/transfer_match`
+      const choices=await web(path+'/new',owner)
+      expect(await choices.text()).not.toContain('Explicit VND credit')
+      const attempt=(id:string)=>form(path,{'transfer_match[method]':'existing','transfer_match[matched_entry_id]':id},owner)
+      const failed=await attempt(expired)
+      expect(failed.status).toBe(422)
+      expect(await failed.text()).toContain('Must be within 4 days.')
+      expect((await attempt(inflow)).status).toBe(303)
+      const transfer=await first(db,`SELECT status,payment_type,inflow_entry_id,outflow_entry_id FROM transfers
+        WHERE id=(SELECT transfer_id FROM entries WHERE id=?)`,outflow)
+      expect(transfer).toEqual({status:'confirmed',payment_type:'loan_payment',inflow_entry_id:inflow,outflow_entry_id:outflow})
+      expect((await attempt(inflow)).status).toBe(303)
+      expect(await first(db,'SELECT count(*) AS total FROM transfers WHERE outflow_entry_id=?',outflow)).toEqual({total:1})
+    } finally {
+      await db.batch([sql(db,'DELETE FROM transfers WHERE outflow_entry_id=?',outflow),
+        sql(db,'DELETE FROM accounts WHERE id IN (?,?)',source,target),touchLedger(db)])
+    }
   })
 
   test('reassigns transactions and tags before deleting categories or tags', async () => {
@@ -1363,6 +2587,9 @@ describe('iFinance in the Workers runtime', () => {
     const tag=await saveLabel(env.DB,'tags',{name:'Bulk update tag'})
     const entryId=await saveTransaction(env.DB,{account_id:accountId,name:'Before bulk edit',date:today(),amount:'3000',nature:'expense'})
     const markup=await (await web('/transactions/bulk_update/new',owner)).text()
+    expect(markup).toContain('<turbo-frame id="bulk_transaction_edit_drawer">')
+    expect(markup).toContain('>Cancel</button>')
+    expect(markup).toMatch(/<input type="hidden" name="bulk_update\[tag_ids\]\[\]" value=""\s*\/?\s*>/)
     for(const field of ['bulk_update[date]','bulk_update[category_id]','bulk_update[merchant_id]','bulk_update[tag_ids][]','bulk_update[notes]'])
       expect(markup).toContain(`name="${field}"`)
     const result=await form('/transactions/bulk_update',{
@@ -1370,9 +2597,75 @@ describe('iFinance in the Workers runtime', () => {
       'bulk_update[merchant_id]':merchant,'bulk_update[tag_ids][]':tag,'bulk_update[notes]':'Updated in bulk',
     },owner)
     expect(result.status).toBe(303)
+    expect(result.headers.get('location')).toBe('/transactions?notice=1+transactions+updated')
     expect(await first(env.DB,'SELECT date,category_id,merchant_id,notes FROM entries WHERE id=?',entryId))
       .toEqual({date:shiftDate(today(),-1),category_id:category,merchant_id:merchant,notes:'Updated in bulk'})
     expect(await first(env.DB,'SELECT tag_id FROM entry_tags WHERE entry_id=?',entryId)).toEqual({tag_id:tag})
+  })
+
+  test('bulk edits apply Rails blank and lock semantics and count only household entries', async () => {
+    const db=env.DB
+    const source=await saveAccount(db,{name:'Bulk semantics account',type:'depository',currency:'VND'})
+    const other=await saveAccount(db,{name:'Foreign bulk semantics account',type:'depository',currency:'VND'})
+    const tag=await saveLabel(db,'tags',{name:'Bulk semantics tag'})
+    const category=await saveLabel(db,'categories',{name:'Bulk semantics category'})
+    const day=today(), tagged='bulk-semantics-tagged', untagged='bulk-semantics-untagged', foreign='bulk-semantics-foreign'
+    const anchor=(await first<{id:string}>(db,"SELECT id FROM entries WHERE account_id=? AND valuation_type='opening_anchor'",source))!.id
+    const referer='/transactions?q%5Bsearch%5D=bulk&per_page=50'
+    const request=(path:string,fields:[string,string][])=>app.fetch(host+path,{
+      method:'POST',redirect:'manual',headers:{Origin:host,Cookie:owner,Referer:host+referer},body:new URLSearchParams(fields),
+    })
+    const entryField='bulk_update[entry_ids][]'
+    const updatePath='/transactions/bulk_update'
+    const deletePath='/transactions/bulk_deletion'
+
+    try {
+      await db.batch([
+        insertEntry(db,tagged,{accountId:source,date:day,name:'Tagged bulk entry',amount:'15',currency:'VND',category,categoryLocked:false}),
+        insertEntry(db,untagged,{accountId:source,date:day,name:'Untagged bulk entry',amount:'15',currency:'VND'}),
+        insertEntry(db,foreign,{accountId:other,date:day,name:'Foreign bulk entry',amount:'15',currency:'VND',notes:'Protected'}),
+        sql(db,'INSERT INTO entry_tags(entry_id,tag_id) VALUES (?,?)',tagged,tag),
+        sql(db,"UPDATE accounts SET family_id='bulk-foreign-family' WHERE id=?",other),
+        touchLedger(db),
+      ])
+      expect((await request(updatePath,[])).status).toBe(400)
+      expect((await request(deletePath,[])).status).toBe(400)
+      const invalid=await request(updatePath,[[entryField,tagged],['bulk_update[notes]','Must not save'],['bulk_update[tag_ids][]','nonexistent-tag']])
+      expect(invalid.status).toBe(422)
+      expect(await first(db,'SELECT notes FROM entries WHERE id=?',tagged)).toEqual({notes:null})
+      const blank=await request(updatePath,[[entryField,tagged],['bulk_update[notes]','  '],['bulk_update[date]','']])
+      expect(blank.headers.get('Location')).toBe(referer+'&notice=0+transactions+updated')
+
+      const note=await request(updatePath,[[entryField,tagged],[entryField,tagged],[entryField,foreign],
+        [entryField,'nonexistent-entry'],['bulk_update[notes]','  keep spaces  '],['bulk_update[category_id]',category]])
+      expect(note.headers.get('Location')).toBe(referer+'&notice=1+transactions+updated')
+      expect(await first(db,'SELECT notes,category_locked,tag_locked FROM entries WHERE id=?',tagged))
+        .toEqual({notes:'  keep spaces  ',category_locked:0,tag_locked:1})
+      expect(await first(db,'SELECT tag_id FROM entry_tags WHERE entry_id=?',tagged)).toEqual({tag_id:tag})
+      expect(await first(db,'SELECT notes FROM entries WHERE id=?',foreign)).toEqual({notes:'Protected'})
+
+      const clear=await request(updatePath,[[entryField,tagged],[entryField,untagged],['bulk_update[tag_ids][]','']])
+      expect(clear.headers.get('Location')).toBe(referer+'&notice=2+transactions+updated')
+      expect(await first(db,'SELECT tag_id FROM entry_tags WHERE entry_id=?',tagged)).toBeNull()
+      expect(await first(db,'SELECT tag_locked FROM entries WHERE id=?',untagged)).toEqual({tag_locked:0})
+
+      const newDate=shiftDate(day,-2)
+      const mixed=await request(updatePath,[[entryField,anchor],[entryField,untagged],['bulk_update[date]',newDate]])
+      expect(mixed.headers.get('Location')).toBe(referer+'&notice=2+transactions+updated')
+      expect(await first(db,'SELECT opening_date FROM accounts WHERE id=?',source)).toEqual({opening_date:newDate})
+      const deleted=await request(deletePath,[['bulk_delete[entry_ids][]',anchor],['bulk_delete[entry_ids][]',foreign],
+        ['bulk_delete[entry_ids][]','nonexistent-entry']])
+      expect(deleted.headers.get('Location')).toBe(referer+'&notice=1+transaction+deleted')
+      expect(await first(db,'SELECT id FROM entries WHERE id=?',anchor)).toBeNull()
+      expect(await first(db,'SELECT notes FROM entries WHERE id=?',foreign)).toEqual({notes:'Protected'})
+      await sql(db,'INSERT INTO entry_tags(entry_id,tag_id) VALUES (?,?)',tagged,tag).run()
+      const deletedWithTag=await request(deletePath,[['bulk_delete[entry_ids][]',tagged]])
+      expect(deletedWithTag.headers.get('Location')).toBe(referer+'&notice=1+transaction+deleted')
+      expect(await first(db,'SELECT tag_id FROM entry_tags WHERE entry_id=?',tagged)).toBeNull()
+    } finally {
+      await db.batch([sql(db,'DELETE FROM accounts WHERE id IN (?,?)',source,other),sql(db,'DELETE FROM tags WHERE id=?',tag),
+        sql(db,'DELETE FROM categories WHERE id=?',category),touchLedger(db)])
+    }
   })
 
   test('creates missing local security metadata while importing portfolio trades', async () => {
@@ -1601,6 +2894,466 @@ describe('iFinance in the Workers runtime', () => {
       await sql(db,'DELETE FROM imports WHERE id=?',id).run()
       await sql(db,'DELETE FROM accounts WHERE id=?',account).run()
       await touchLedger(db).run()
+    }
+  })
+
+  test('saves logical import fields independently and publishes the cleaned values', async () => {
+    const db = env.DB
+    const account = await saveAccount(db,{name:'Inline CSV import account',type:'depository',currency:'VND'})
+    const id = await createDraft(db,'owner',{kind:'transactions',filename:'inline.csv',headers:['Raw date header','Unused source column','Raw amount header']})
+    const path = `/imports/${id}`
+    const background = {...env,JOBS:{send:async()=>{}} as unknown as Bindings['JOBS']}
+    const patch = (row:number, field:string, value:string) => app.fetch(host+`${path}/rows/${row}`, {
+      method:'PATCH', redirect:'manual', headers:{Origin:host,Cookie:owner,'Turbo-Frame':`${field}_import_row_${row}`},
+      body:new URLSearchParams({[`import_row[${field}]`]:value}),
+    })
+
+    try {
+      await appendDraft(db,id,{start:1,rows:[['bad date','Hidden raw value','1.234,56'],['01.02.2024','Other hidden value','invalid']]})
+      expect((await form(`${path}/configuration`,{map_date:'0',map_amount:'2',account_id:account,date_format:'%d.%m.%Y',number_format:'1.234,56'},owner)).status).toBe(303)
+      const clean = await web(`${path}/clean?view=errors&per_page=1`,owner)
+      expect(clean.status).toBe(200)
+      const firstPage = await clean.text()
+      expect(firstPage).toContain('2 rows have errors')
+      expect(firstPage).toContain('id="date_import_row_1"')
+      expect(firstPage).not.toContain('id="date_import_row_2"')
+      expect(firstPage).not.toContain('Unused source column')
+      expect(firstPage).toContain('value="1234.56"')
+      expect(firstPage).toContain('value="VND"')
+      expect(firstPage).toContain('aria-invalid="true"')
+      expect(firstPage).toContain('view=errors&amp;page=2')
+      expect(await (await web(`${path}/clean?view=errors&per_page=1&page=999`,owner)).text()).toContain('id="date_import_row_2"')
+
+      const changes = await Promise.all([patch(1,'date','31.01.2024'),patch(1,'category','Inline imported category'),patch(1,'name','Inline imported transaction')])
+      expect(changes.map(({status})=>status)).toEqual([303,303,303])
+      expect(changes.map((response)=>response.headers.get('Location'))).toEqual(Array(3).fill(`${path}/rows/1`))
+      const stored = await first<{cells:string;edits:string}>(db,'SELECT cells,edits FROM import_rows WHERE import_id=? AND position=1',id)
+      expect(JSON.parse(stored!.cells)).toEqual(['bad date','Hidden raw value','1.234,56'])
+      expect(JSON.parse(stored!.edits)).toEqual({date:'31.01.2024',category:'Inline imported category',name:'Inline imported transaction'})
+      const row = await app.fetch(host+`${path}/rows/1`,{headers:{Cookie:owner,'Turbo-Frame':'date_import_row_1'}})
+      expect(await row.text()).not.toContain('aria-invalid="true"')
+      const remaining = await web(`${path}/clean?view=errors`,owner)
+      const remainingMarkup = await remaining.text()
+      expect(remainingMarkup).toContain('1 row has errors')
+      expect(remainingMarkup).not.toContain('id="date_import_row_1"')
+      expect((await patch(2,'amount','2000.01')).status).toBe(303)
+
+      const status = await app.fetch(host+`${path}/clean?view=errors&per_page=1`,{headers:{Cookie:owner,'Turbo-Frame':'import_clean_status'}})
+      const statusMarkup = await status.text()
+      expect(statusMarkup).toContain('Your data has been cleaned.')
+      expect(statusMarkup).not.toContain('id="date_import_row_1"')
+      const maps = await web(`${path}/confirm`,owner)
+      expect(maps.status).toBe(200)
+      expect(await maps.text()).toContain('Inline imported category')
+
+      await submitImport(background,id,{[importMapKey('category','Inline imported category')]:'__new__'})
+      const job = (await first<{id:string}>(db,"SELECT id FROM jobs WHERE ref=? AND kind='import'",id))!.id
+      await processJob(background,job)
+      await processJob(background,job)
+      expect((await getImport(db,id)).status).toBe('complete')
+      expect(await rows(db,`SELECT e.date,e.name,e.amount,e.currency,c.name AS category FROM entries e
+        LEFT JOIN categories c ON c.id=e.category_id WHERE e.import_id=? ORDER BY e.date`,id)).toEqual([
+        {date:'2024-01-31',name:'Inline imported transaction',amount:'-1234.56',currency:'VND',category:'Inline imported category'},
+        {date:'2024-02-01',name:'Imported item',amount:'-2000.01',currency:'VND',category:null},
+      ])
+      expect((await patch(1,'name','Attempt after publishing')).status).toBe(409)
+    } finally {
+      await db.batch([sql(db,'DELETE FROM jobs WHERE ref IN (?,?)',id,`import:${id}`),sql(db,'DELETE FROM imports WHERE id=?',id),
+        sql(db,'DELETE FROM accounts WHERE id=?',account),sql(db,'DELETE FROM categories WHERE name=?','Inline imported category'),touchLedger(db)])
+    }
+  })
+
+  test('persists each Rails import mapping and publishes with explicit unassigned choices', async () => {
+    const db = env.DB
+    const account = await saveAccount(db,{name:'Persisted map account',type:'depository',currency:'VND'})
+    const foreign = await saveAccount(db,{name:'Other household map account',type:'depository',currency:'VND'})
+    const sourceCategory = await saveLabel(db,'categories',{name:'Existing CSV category',classification:'income'})
+    const sourceTag = await saveLabel(db,'tags',{name:'Existing CSV tag'})
+    const targetTag = await saveLabel(db,'tags',{name:'Tag for blank CSV rows'})
+    const id = await createDraft(db,'owner',{kind:'transactions',filename:'map.csv',headers:['date','amount','name','category','tags','account']})
+    const path = `/imports/${id}`
+    const background = {...env,JOBS:{send:async()=>{}} as unknown as Bindings['JOBS']}
+    const patchMapping = (field:string, key:string, value:string, step:number) => app.fetch(host+`${path}/mappings/${importMapKey(field,key)}`,{
+      method:'PATCH',redirect:'manual',headers:{Cookie:owner,Origin:host,Referer:host+`${path}/confirm?step=${step}`},
+      body:new URLSearchParams({'import_mapping[key]':key,'import_mapping[mappable_id]':value}),
+    })
+    try {
+      await sql(db,"UPDATE accounts SET family_id='foreign-import-test-household' WHERE id=?",foreign).run()
+      await appendDraft(db,id,{start:1,rows:[
+        ['2024-04-01','12501','Map first row','Existing CSV category','Existing CSV tag',''],
+        ['2024-04-02','12502','Map second row','Existing CSV category','Existing CSV tag','Persisted map account'],
+        ['2024-04-03','12503','Map third row','New CSV category','',''],
+      ]})
+      expect((await form(`${path}/configuration`,{map_date:'0',map_amount:'1',map_name:'2',map_category:'3',map_tags:'4',map_account:'5',
+        date_format:'%Y-%m-%d'},owner)).status).toBe(303)
+      const firstPage = await (await web(`${path}/confirm`,owner)).text()
+      expect(firstPage).toContain('Assign your categories</h1>')
+      expect(firstPage).toContain('import_mapping[mappable_id]')
+      expect(firstPage).toContain(`value="${sourceCategory}" selected`)
+      expect(firstPage).toContain('class="justify-self-end">2</span>')
+      expect(firstPage).not.toContain('Existing CSV tag')
+      const required = await web(path,owner)
+      expect(required.headers.get('Location')).toContain(`${path}/confirm?step=3`)
+      expect((await form(`${path}/publish`,{},owner)).status).toBe(422)
+      expect(await first(db,"SELECT id FROM jobs WHERE kind='import' AND ref=?",id)).toBeNull()
+      expect((await patchMapping('account','',foreign,3)).status).toBe(422)
+
+      const choices = await Promise.all([patchMapping('category','Existing CSV category','',1),patchMapping('tags','Existing CSV tag','',2),
+        patchMapping('tags','',targetTag,2),patchMapping('account','',account,3)])
+      expect(choices.map((response)=>response.status)).toEqual([303,303,303,303])
+      expect(choices[2].headers.get('Location')).toBe(`${path}/confirm?step=2`)
+      const tagPage = await (await web(`${path}/confirm?step=2`,owner)).text()
+      expect(tagPage).toContain('Assign your tags</h1>')
+      expect(tagPage).toContain(`value="${targetTag}" selected`)
+      expect(tagPage).toMatch(/value="" selected(?:="")?>Leave unassigned/)
+      const ready = await web(path,owner)
+      expect(ready.status).toBe(200)
+      const summary = await ready.text()
+      expect(summary).toContain('Confirm your import data')
+      expect(summary).toContain('Categories</dt><dd>1</dd>')
+      expect(summary).toContain('Publish import')
+
+      await submitImport(background,id,{})
+      const job = (await first<{id:string}>(db,"SELECT id FROM jobs WHERE ref=? AND kind='import'",id))!.id
+      await processJob(background,job)
+      await processJob(background,job)
+      expect((await getImport(db,id)).status).toBe('complete')
+      expect(await rows(db,`SELECT e.name,e.account_id,c.name AS category,et.tag_id FROM entries e
+        LEFT JOIN categories c ON c.id=e.category_id LEFT JOIN entry_tags et ON et.entry_id=e.id WHERE e.import_id=? ORDER BY e.date`,id)).toEqual([
+        {name:'Map first row',account_id:account,category:null,tag_id:null},
+        {name:'Map second row',account_id:account,category:null,tag_id:null},
+        {name:'Map third row',account_id:account,category:'New CSV category',tag_id:targetTag},
+      ])
+      expect((await patchMapping('tags','',sourceTag,2)).status).toBe(409)
+    } finally {
+      await db.batch([sql(db,'DELETE FROM jobs WHERE ref IN (?,?)',id,`import:${id}`),sql(db,'DELETE FROM imports WHERE id=?',id),
+        sql(db,'DELETE FROM accounts WHERE id IN (?,?)',account,foreign),sql(db,"DELETE FROM categories WHERE id=? OR name='New CSV category'",sourceCategory),
+        sql(db,'DELETE FROM tags WHERE id IN (?,?)',sourceTag,targetTag),touchLedger(db)])
+    }
+  })
+
+  test('maps a trade CSV with no account column to an existing cash account', async () => {
+    const db = env.DB
+    const account = await saveAccount(db,{name:'Account for unassigned CSV trades',type:'depository',currency:'VND'})
+    const id = await createDraft(db,'owner',{kind:'trades',filename:'unassigned-trade.csv',headers:['date','ticker','qty','price','currency']})
+    const path = `/imports/${id}`
+    const background = {...env,JOBS:{send:async()=>{}} as unknown as Bindings['JOBS']}
+    try {
+      await appendDraft(db,id,{start:1,rows:[['2024-04-05','CSVMAPPED','2','30','USD']]})
+      expect((await form(`${path}/configuration`,{map_date:'0',map_ticker:'1',map_qty:'2',map_price:'3',map_currency:'4',date_format:'%Y-%m-%d'},owner)).status).toBe(303)
+      const page = await (await web(`${path}/confirm`,owner)).text()
+      expect(page).toContain('Assign your accounts')
+      expect(page).toContain('(unassigned)')
+      expect((await form(`${path}/mappings/${importMapKey('account','')}`,{'import_mapping[mappable_id]':account},owner)).status).toBe(303)
+      await submitImport(background,id,{})
+      const job = (await first<{id:string}>(db,"SELECT id FROM jobs WHERE ref=? AND kind='import'",id))!.id
+      await processJob(background,job)
+      await processJob(background,job)
+      expect((await getImport(db,id)).status).toBe('complete')
+      expect(await first(db,"SELECT kind,account_id,amount,currency FROM entries WHERE import_id=?",id))
+        .toEqual({kind:'trade',account_id:account,amount:'60',currency:'USD'})
+    } finally {
+      await db.batch([sql(db,'DELETE FROM jobs WHERE ref IN (?,?)',id,`import:${id}`),sql(db,'DELETE FROM imports WHERE id=?',id),
+        sql(db,'DELETE FROM accounts WHERE id=?',account),sql(db,"DELETE FROM securities WHERE ticker='CSVMAPPED'"),touchLedger(db)])
+    }
+  })
+
+  test('requires an account type mapping even when the uploaded account CSV omits that column', async () => {
+    const db = env.DB
+    const id = await createDraft(db,'owner',{kind:'accounts',filename:'unassigned-types.csv',headers:['name','amount']})
+    const path = `/imports/${id}`
+    const background = {...env,JOBS:{send:async()=>{}} as unknown as Bindings['JOBS']}
+    try {
+      await appendDraft(db,id,{start:1,rows:[['CSV Card Without Type','400000']]})
+      expect((await form(`${path}/configuration`,{map_name:'0',map_amount:'1'},owner)).status).toBe(303)
+      expect((await web(path,owner)).headers.get('Location')).toContain(`${path}/confirm?step=1`)
+      expect(await (await web(`${path}/confirm`,owner)).text()).toContain('Assign your account types')
+      expect((await form(`${path}/mappings/${importMapKey('entity_type','')}`,{'import_mapping[value]':'CreditCard'},owner)).status).toBe(303)
+      await submitImport(background,id,{})
+      const job = (await first<{id:string}>(db,"SELECT id FROM jobs WHERE ref=? AND kind='import'",id))!.id
+      await processJob(background,job)
+      await processJob(background,job)
+      expect(await first(db,'SELECT type,opening_balance,currency FROM accounts WHERE import_id=?',id))
+        .toEqual({type:'credit_card',opening_balance:'400000',currency:'VND'})
+    } finally {
+      await db.batch([sql(db,'DELETE FROM jobs WHERE ref IN (?,?)',id,`import:${id}`),sql(db,'DELETE FROM imports WHERE id=?',id),touchLedger(db)])
+    }
+  })
+
+  test('suggests the latest completed CSV template for the same kind and account', async () => {
+    const db = env.DB
+    const account = await saveAccount(db,{name:'CSV template account',type:'depository',currency:'VND'})
+    const other = await saveAccount(db,{name:'Other template account',type:'depository',currency:'VND'})
+    const fixtures: string[] = []
+    const completed = async (date:string, dateFormat:string, accountId:string, options: { kind?:'transactions'|'trades'; foreign?:boolean; draft?:boolean }={}) => {
+      const id = await createDraft(db,'owner',{kind:options.kind ?? 'transactions',filename:'older.csv',headers:['Amount','Category','Date','Transaction name']})
+      fixtures.push(id)
+      const mapping = {amount:0,category:1,date:2,name:3,__configuration:{dateFormat,numberFormat:'1.234,56',signageConvention:'inflows_negative',
+        amountTypeStrategy:'custom_column',amountTypeInflowValue:'old rule'},__resources:{category:{}}}
+      await sql(db,`UPDATE imports SET account_id=?,status=?,created_at=?,mapping=?,family_id=CASE WHEN ? THEN 'foreign-template-household' ELSE family_id END
+        WHERE id=?`,accountId,options.draft ? 'draft' : 'complete',date,JSON.stringify(mapping),Number(Boolean(options.foreign)),id).run()
+      return id
+    }
+    const request = (path:string, method:string, fields?:Record<string,string>) => app.fetch(host+path,{
+      method,redirect:'manual',headers:{Cookie:owner,Origin:host},...(fields ? {body:new URLSearchParams(fields)} : {}),
+    })
+    try {
+      await completed('2024-01-01','%Y-%m-%d',account)
+      await completed('2024-01-02','%d/%m/%Y',account)
+      const wrong = await completed('2024-01-03','%m/%d/%Y',other)
+      await completed('2024-01-04','%Y-%m-%d',account,{kind:'trades'})
+      await completed('2024-01-05','%Y-%m-%d',account,{foreign:true})
+      await completed('2024-01-06','%Y-%m-%d',account,{draft:true})
+      const created = await form('/imports',{'import[type]':'TransactionImport','import[account_id]':account},owner)
+      const path = created.headers.get('Location')!.replace(/\/upload$/,'')
+      const id = path.split('/').at(-1)!
+      fixtures.push(id)
+      expect((await getImport(db,id)).account_id).toBe(account)
+      const sample = await web(path+'/upload/sample_csv',owner)
+      expect(sample.headers.get('Content-Disposition')).toContain('transaction_sample.csv')
+      const boundHeader = (await sample.text()).split('\r\n')[0].split(',')
+      expect(boundHeader).not.toContain('account')
+
+      const csv = 'Date;Description;Category;Amount\n05/04/2024;First upload row;Meals;1.234,56\n06/04/2024;Second upload row;Meals;2.345,67'
+      const uploaded = await request(path+'/upload','PATCH',{'import[col_sep]':';','import[raw_file_str]':csv,'import[account_id]':account})
+      expect(uploaded.headers.get('Location')).toBe(path+'/configuration?template_hint=true&notice=CSV+uploaded+successfully.')
+      const invalid = await request(path+'/upload','PATCH',{'import[col_sep]':';','import[raw_file_str]':'Date;Amount'})
+      expect(invalid.status).toBe(422)
+      expect(await invalid.text()).toContain('Must be valid CSV with headers and at least one row of data')
+      expect((await getImport(db,id)).row_count).toBe(2)
+      const hint = await (await web(path+'/configuration?template_hint=true',owner)).text()
+      expect(hint).toContain('Template configuration found')
+      expect(hint).toContain('Manually configure')
+      expect(hint).toContain('Apply template')
+      const manual = await (await web(path+'/configuration',owner)).text()
+      expect(manual).toContain('Sample data from your uploaded CSV')
+      expect(manual).toContain('Second upload row')
+      expect(manual).not.toContain('Template configuration found')
+      const rejected = await request(path+'/apply_template','PUT',{template_id:wrong})
+      expect(rejected.headers.get('Location')).toContain('No+template+found')
+      const applied = await request(path+'/apply_template','PUT')
+      expect(applied.headers.get('Location')).toBe(path+'/configuration?notice=Template+applied.')
+      const stored = JSON.parse((await getImport(db,id)).mapping)
+      expect(stored).toMatchObject({date:0,category:2,amount:3,__configuration:{dateFormat:'%d/%m/%Y',numberFormat:'1.234,56',signageConvention:'inflows_negative'}})
+      expect(stored.name).toBeUndefined()
+      expect(stored.__configuration.amountTypeStrategy).toBeUndefined()
+      expect(stored.__resources).toBeUndefined()
+      const configure = await (await web(path+'/configuration',owner)).text()
+      expect(configure).toMatch(/name="map_name"[^>]*><option value="" selected/)
+      expect((await web(path+'/clean',owner)).headers.get('Location')).toContain(path+'/configuration')
+      expect((await form(path+'/publish',{},owner)).status).toBe(409)
+
+      const saved = await request(path+'/configuration','PATCH',{'import[date_col_label]':'Date','import[amount_col_label]':'Amount','import[name_col_label]':'Description'})
+      expect(saved.headers.get('Location')).toBe(path+'/clean?notice=Import+configured+successfully.')
+      const configured = await getImport(db,id)
+      expect(configured.account_id).toBe(account)
+      expect(JSON.parse(configured.mapping)).toMatchObject({name:1,__upload:{separator:';'}})
+      const clean = await (await web(path+'/clean',owner)).text()
+      expect(clean).toContain('Your data has been cleaned.')
+      expect(clean).toContain('value="1234.56"')
+    } finally {
+      await db.batch([sql(db,'DELETE FROM imports WHERE id IN (SELECT value FROM json_each(?))',JSON.stringify(fixtures)),
+        sql(db,'DELETE FROM accounts WHERE id IN (?,?)',account,other),touchLedger(db)])
+    }
+  })
+
+  test('guards configuration against incomplete and superseded chunked CSV uploads', async () => {
+    const db = env.DB
+    const id = await createDraft(db,'owner',{kind:'transactions',filename:'before.csv',headers:['date','amount']})
+    const path = `/imports/${id}`
+    const start = async (filename:string) => {
+      const response = await app.fetch(host+path+'/upload',{method:'PUT',headers:{Origin:host,Cookie:owner,'Content-Type':'application/json'},
+        body:JSON.stringify({filename,expectedRows:2,separator:',',headers:['date','amount']})})
+      expect(response.status).toBe(200)
+      return (await response.json<{uploadId:string}>()).uploadId
+    }
+    const append = (uploadId:string,position:number,amount:string) => json(path+'/rows',{uploadId,start:position,rows:[['2024-05-05',amount]]},{Cookie:owner})
+    try {
+      const previous = await start('before.csv')
+      expect((await append(previous,1,'111')).status).toBe(200)
+      expect((await web(path+'/configuration',owner)).headers.get('Location')).toBe(path+'/upload')
+      expect((await form(path+'/configuration',{map_date:'0',map_amount:'1'},owner)).status).toBe(409)
+      const current = await start('after.csv')
+      expect((await append(previous,2,'112')).status).toBe(409)
+      expect((await append(current,1,'221')).status).toBe(200)
+      expect((await append(current,1,'221')).status).toBe(200)
+      expect((await getImport(db,id)).row_count).toBe(1)
+      expect((await append(current,2,'222')).status).toBe(200)
+      expect((await web(path+'/configuration',owner)).status).toBe(200)
+      expect((await rows<{cells:string}>(db,'SELECT cells FROM import_rows WHERE import_id=? ORDER BY position',id)).map(({cells})=>JSON.parse(cells)))
+        .toEqual([['2024-05-05','221'],['2024-05-05','222']])
+    } finally {
+      await sql(db,'DELETE FROM imports WHERE id=?',id).run()
+    }
+  })
+
+  test('configures custom transaction signs with values from the selected source column', async () => {
+    const db = env.DB
+    const account = await saveAccount(db,{name:'Custom CSV signage',type:'depository',currency:'VND'})
+    const id = await createDraft(db,'owner',{kind:'transactions',filename:'bank.csv',headers:['date','amount','Direction','Direction','name']})
+    const path = `/imports/${id}`
+    const background = {...env,JOBS:{send:async()=>{}} as unknown as Bindings['JOBS']}
+    const values = (column:string) => app.fetch(host+`${path}/configuration/amount_type_values?column=${column}`,{
+      headers:{Cookie:owner,Accept:'application/json'},redirect:'manual',
+    })
+    try {
+      await appendDraft(db,id,{start:1,rows:[['2024-03-01','100',' debit ','Wrong column value','First bank row'],
+        ['2024-03-02','200','credit','','Second bank row'],['2024-03-03','300',' debit ','Wrong column value','Third bank row'],
+        ['2024-03-04','400','THU phí','Other direction','Last bank row']]})
+      expect(await (await values('2')).json()).toEqual({values:['debit','credit','THU phí']})
+      expect(await (await values('3')).json()).toEqual({values:['Wrong column value','Other direction']})
+      expect((await values('5')).status).toBe(422)
+      expect((await values('')).status).toBe(422)
+      const initial = await (await web(`${path}/configuration`,owner)).text()
+      expect(initial).toMatch(/<fieldset[^>]*hidden[^>]*disabled[^>]*data-import-configuration-target="custom"/)
+      const config = {map_date:'0',map_amount:'1',map_entity_type:'2',map_name:'4',account_id:account,
+        'import[date_format]':'%Y-%m-%d','import[amount_type_strategy]':'custom_column','import[signage_convention]':''}
+      const invalid = await form(`${path}/configuration`,{...config,'import[amount_type_inflow_value]':'Wrong column value'},owner)
+      expect(invalid.status).toBe(422)
+      expect(await invalid.text()).toContain('Select an income value found in the mapped CSV column.')
+      expect((await form(`${path}/configuration`,{...config,'import[amount_type_inflow_value]':'THU phí'},owner)).status).toBe(303)
+      const configured = await (await web(`${path}/configuration`,owner)).text()
+      expect(configured).toMatch(/<fieldset[^>]*hidden[^>]*disabled[^>]*data-import-configuration-target="signed"/)
+      expect(configured).toContain('value="THU phí" selected')
+
+      expect((await form(`${path}/rows/1`,{'import_row[entity_type]':'Edited value'},owner)).status).toBe(303)
+      await expect(submitImport(background,id,{amount_type_inflow_value:'Edited value'}))
+        .rejects.toThrow('Select an income value found in the mapped CSV column.')
+      await submitImport(background,id,{})
+      const job = (await first<{id:string}>(db,"SELECT id FROM jobs WHERE ref=? AND kind='import'",id))!.id
+      await processJob(background,job)
+      await processJob(background,job)
+      expect((await getImport(db,id)).status).toBe('complete')
+      expect(await rows(db,'SELECT name,amount FROM entries WHERE import_id=? ORDER BY date',id)).toEqual([
+        {name:'First bank row',amount:'100'},{name:'Second bank row',amount:'200'},{name:'Third bank row',amount:'300'},
+        {name:'Last bank row',amount:'-400'},
+      ])
+    } finally {
+      await db.batch([sql(db,'DELETE FROM jobs WHERE ref IN (?,?)',id,`import:${id}`),sql(db,'DELETE FROM imports WHERE id=?',id),
+        sql(db,'DELETE FROM accounts WHERE id=?',account),touchLedger(db)])
+    }
+  })
+
+  test('shows household import history, resumes the latest draft and allows failed publish corrections', async () => {
+    const db = env.DB
+    const account = await saveAccount(db,{name:'Import history cash',type:'depository',currency:'VND'})
+    const background = {...env,JOBS:{send:async()=>{}} as unknown as Bindings['JOBS']}
+    const draft = await createDraft(db,'owner',{kind:'transactions',filename:'resume.csv',headers:['date','amount']})
+    const active = await createDraft(db,'owner',{kind:'trades',filename:'processing.csv',headers:['date','amount']})
+    const foreign = await createDraft(db,'owner',{kind:'transactions',filename:'foreign.csv',headers:['date','amount']})
+    const failed = await createDraft(db,'owner',{kind:'transactions',filename:'needs-correction.csv',headers:['date','amount','name']})
+    const path = `/imports/${failed}`
+    try {
+      await db.batch([
+        sql(db,"UPDATE imports SET account_id=?,created_at='2090-01-01T00:00:00Z',updated_at='2024-06-05T12:00:00Z' WHERE id=?",account,draft),
+        sql(db,"UPDATE imports SET status='processing' WHERE id=?",active),
+        sql(db,"UPDATE imports SET created_at='2091-01-01T00:00:00Z',family_id='other-history-household' WHERE id=?",foreign),
+      ])
+      const modal = await app.fetch(host+'/imports/new?type=TransactionImport', {headers:{Cookie:owner,'Turbo-Frame':'modal'}})
+      const source = await modal.text()
+      expect(source).toContain(`<a href="/imports/${draft}" data-turbo="false"`)
+      expect(source).toContain('Resume Transaction import')
+      expect(source).toContain('value="MintImport"')
+      expect(source).not.toContain(foreign)
+      expect((await web(`/imports/${draft}`,owner)).headers.get('Location')).toContain(`/imports/${draft}/upload`)
+      expect((await web(`/imports/${foreign}`,owner)).status).toBe(404)
+
+      const history = await (await web('/imports',owner)).text()
+      expect(history).toContain(`id="import_${draft}"`)
+      expect(history).toContain('Import history cash Transaction import: Jun 5, 2024')
+      expect(history).not.toContain(`id="import_${foreign}"`)
+      const activeRow = history.split(`id="import_${active}"`)[1].split('id="import_')[0]
+      expect(activeRow).toContain('Processing rows')
+      expect(activeRow).not.toContain('data-turbo-method="delete"')
+      const locked = await app.fetch(host+`/imports/${active}`, {method:'DELETE',headers:{Cookie:owner,Origin:host},redirect:'manual'})
+      expect(locked.status).toBe(409)
+      expect((await getImport(db,active)).status).toBe('processing')
+
+      await appendDraft(db,failed,{start:1,rows:[['2024-04-01','wrong amount','Retried after CSV correction']]})
+      expect((await form(`${path}/configuration`,{map_date:'0',map_amount:'1',map_name:'2',account_id:account,date_format:'%Y-%m-%d'},owner)).status).toBe(303)
+      await sql(db,"UPDATE imports SET status='failed',failure_kind='import',error='Row 1: Amount is invalid.' WHERE id=?",failed).run()
+      const failedPage = await (await web(path,owner)).text()
+      expect(failedPage).toContain('Row 1: Amount is invalid.')
+      expect(failedPage).toContain(`href="${path}/clean"`)
+      const edit = await form(`${path}/rows/1`,{'import_row[amount]':'40'},owner)
+      expect(edit.status).toBe(303)
+      await submitImport(background,failed,{})
+      const job = (await first<{id:string}>(db,"SELECT id FROM jobs WHERE ref=? AND kind='import'",failed))!.id
+      await processJob(background,job)
+      await processJob(background,job)
+      expect(await first(db,'SELECT name,amount FROM ledger WHERE import_id=?',failed)).toEqual({name:'Retried after CSV correction',amount:'-40'})
+      expect(await (await web(path+'/status',owner)).json()).toEqual({active:false})
+    } finally {
+      await db.batch([sql(db,'DELETE FROM jobs WHERE ref IN (?,?)',failed,`import:${failed}`),
+        sql(db,'DELETE FROM imports WHERE id IN (?,?,?,?)',draft,active,foreign,failed),
+        sql(db,'DELETE FROM accounts WHERE id=?',account),touchLedger(db)])
+    }
+  })
+
+  test('reverts imported transfer entries while preserving the manually entered counterpart', async () => {
+    const db = env.DB
+    const account = await saveAccount(db,{name:'Transfer revert source',type:'depository',currency:'VND'})
+    const other = await saveAccount(db,{name:'Transfer revert destination',type:'depository',currency:'VND'})
+    const id = await createDraft(db,'owner',{kind:'transactions',filename:'transfer.csv',headers:['date','amount']})
+    const background = {...env,JOBS:{send:async()=>{}} as unknown as Bindings['JOBS']}
+    const imported = 'revert-transfer-imported', counterpart = 'revert-transfer-manual'
+    let transfer: string | undefined
+    try {
+      await appendDraft(db,id,{start:1,rows:[[today(),'717979193']]})
+      await db.batch([sql(db,"UPDATE imports SET status='complete' WHERE id=?",id),
+        insertEntry(db,imported,{accountId:account,date:today(),name:'Imported transfer leg',amount:'717979193',currency:'VND',importId:id}),
+        insertEntry(db,counterpart,{accountId:other,date:today(),name:'Manual transfer leg',amount:'-717979193',currency:'VND'}),touchLedger(db)])
+      await autoMatchTransfer(db,imported)
+      transfer = (await first<{transfer_id:string}>(db,'SELECT transfer_id FROM entries WHERE id=?',counterpart))?.transfer_id
+      expect(transfer).toBeTruthy()
+      const scheduled = await Promise.allSettled([revertImport(background,id),revertImport(background,id)])
+      expect(scheduled.map(({status})=>status).sort()).toEqual(['fulfilled','rejected'])
+      expect((await getImport(db,id)).status).toBe('reverting')
+      const active = await app.fetch(host+`/imports/${id}`,{method:'DELETE',headers:{Cookie:owner,Origin:host},redirect:'manual'})
+      expect(active.status).toBe(409)
+      const job = (await first<{id:string}>(db,"SELECT id FROM jobs WHERE ref=? AND kind='revert'",id))!.id
+      await processJob(background,job)
+      expect((await getImport(db,id)).status).toBe('draft')
+      expect(await first(db,'SELECT id FROM entries WHERE id=?',imported)).toBeNull()
+      expect(await first(db,'SELECT name,amount,kind,transaction_kind,transfer_id FROM ledger WHERE id=?',counterpart))
+        .toEqual({name:'Manual transfer leg',amount:'-717979193',kind:'transaction',transaction_kind:'standard',transfer_id:null})
+      expect(await first(db,'SELECT id FROM transfers WHERE id=?',transfer!)).toBeNull()
+      expect(await first(db,'SELECT cells FROM import_rows WHERE import_id=?',id)).toBeTruthy()
+    } finally {
+      await db.batch([sql(db,'DELETE FROM jobs WHERE ref IN (?,?)',id,`revert:${id}`),sql(db,'DELETE FROM imports WHERE id=?',id),
+        sql(db,'DELETE FROM accounts WHERE id IN (?,?)',account,other),sql(db,'DELETE FROM transfers WHERE id=?',transfer ?? null),touchLedger(db)])
+    }
+  })
+
+  test('keeps imported rows visible when a revert fails and protects manual account data on retry', async () => {
+    const db = env.DB
+    const id = await createDraft(db,'owner',{kind:'transactions',filename:'new-account.csv',headers:['date','amount','account']})
+    const account = await saveAccount(db,{name:'Account created by transaction CSV',type:'depository',currency:'VND'})
+    const background = {...env,JOBS:{send:async()=>{}} as unknown as Bindings['JOBS']}
+    const imported = 'protected-imported-entry', manual = 'protected-manual-entry'
+    try {
+      await appendDraft(db,id,{start:1,rows:[[today(),'300','Account created by transaction CSV']]})
+      await db.batch([sql(db,"UPDATE imports SET status='complete' WHERE id=?",id),
+        sql(db,'UPDATE accounts SET import_id=? WHERE id=?',id,account),sql(db,'UPDATE entries SET import_id=? WHERE account_id=?',id,account),
+        insertEntry(db,imported,{accountId:account,date:today(),name:'Imported expense',amount:'300',currency:'VND',importId:id}),touchLedger(db)])
+      await revertImport(background,id)
+      await insertEntry(db,manual,{accountId:account,date:today(),name:'Manual expense',amount:'777',currency:'VND'}).run()
+      const job = (await first<{id:string}>(db,"SELECT id FROM jobs WHERE ref=? AND kind='revert'",id))!.id
+      await processJob(background,job)
+      expect(await getImport(db,id)).toMatchObject({status:'failed',failure_kind:'revert'})
+      expect(await rows(db,'SELECT id FROM ledger WHERE id IN (?,?) ORDER BY id',imported,manual)).toEqual([{id:imported},{id:manual}])
+      expect(await first(db,'SELECT id FROM visible_accounts WHERE id=?',account)).toEqual({id:account})
+      expect(await (await web(`/imports/${id}`,owner)).text()).toContain('Accounts created by this import have other transactions')
+      await expect(revertImport(background,id)).rejects.toThrow('Accounts created by this import have other transactions')
+      await sql(db,'DELETE FROM entries WHERE id=?',manual).run()
+      await revertImport(background,id)
+      const retry = (await first<{id:string}>(db,"SELECT id FROM jobs WHERE ref=? AND kind='revert' AND state='pending'",id))!.id
+      await processJob(background,retry)
+      expect((await getImport(db,id)).status).toBe('draft')
+      expect(await first(db,'SELECT id FROM accounts WHERE id=?',account)).toBeNull()
+    } finally {
+      await db.batch([sql(db,'DELETE FROM jobs WHERE ref IN (?,?)',id,`revert:${id}`),sql(db,'DELETE FROM imports WHERE id=?',id),
+        sql(db,'DELETE FROM accounts WHERE id=?',account),touchLedger(db)])
     }
   })
 
@@ -2227,16 +3980,20 @@ describe('iFinance in the Workers runtime', () => {
     const rule=await first<{id:string;name:string;active:number;conditions:string;action:string;effective_date:string}>(env.DB,
       "SELECT * FROM rules WHERE name='Ignore locked transaction fields'")
     const background={...env,JOBS:{send:async()=>{}} as unknown as Bindings['JOBS']}
-    const jobId='rule-respect-locks'
-    await sql(env.DB,"INSERT INTO jobs(id,kind,ref,payload) VALUES (?,'rule',?,?)",jobId,rule!.id,JSON.stringify({rule,ignoreAttributeLocks:false})).run()
-    await processJob(background,jobId)
-    await processJob(background,jobId)
+    const apply=async(jobId:string,ignoreAttributeLocks:boolean)=>{
+      await sql(env.DB,"INSERT INTO jobs(id,kind,ref,payload) VALUES (?,'rule',?,?)",jobId,rule!.id,JSON.stringify({rule,ignoreAttributeLocks})).run()
+      for(let attempt=0;attempt<1000;attempt++) {
+        const state=await first<{state:string}>(env.DB,'SELECT state FROM jobs WHERE id=?',jobId)
+        if(state?.state==='complete'||state?.state==='failed') break
+        await processJob(background,jobId)
+      }
+      expect(await first(env.DB,'SELECT state FROM jobs WHERE id=?',jobId)).toEqual({state:'complete'})
+    }
+    await apply('rule-respect-locks',false)
     expect(await first(env.DB,'SELECT name,category_id FROM entries WHERE id=?',entryId))
       .toEqual({name:'Rule lock candidate',category_id:originalCategory})
     expect(await first(env.DB,'SELECT tag_id FROM entry_tags WHERE entry_id=?',entryId)).toEqual({tag_id:originalTag})
-    await sql(env.DB,"INSERT INTO jobs(id,kind,ref,payload) VALUES (?,'rule',?,?)",'rule-ignore-locks',rule!.id,JSON.stringify({rule,ignoreAttributeLocks:true})).run()
-    await processJob(background,'rule-ignore-locks')
-    await processJob(background,'rule-ignore-locks')
+    await apply('rule-ignore-locks',true)
     expect(await first(env.DB,'SELECT name,category_id FROM entries WHERE id=?',entryId))
       .toEqual({name:'Rule renamed candidate',category_id:targetCategory})
     expect(await first(env.DB,'SELECT tag_id FROM entry_tags WHERE entry_id=?',entryId)).toEqual({tag_id:targetTag})

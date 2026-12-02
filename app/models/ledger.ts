@@ -209,6 +209,7 @@ export async function signedEntryInput(db:D1Database,body:Input,previous?:Entry,
   const account = await getAccount(db,body.account_id??previous?.account_id,familyId)
   const rawName = body.name??body.description??previous?.name
   const normalizedName = required(rawName,'Transaction name')
+  if (preserveText && typeof rawName==='string' && rawName.length>240) throw new InputError('Transaction name must be between 1 and 240 characters.')
   const name = preserveText && typeof rawName==='string' ? rawName : normalizedName
   const timeZone=await familyTimeZone(db)
   const day = entryDate(body.date ?? previous?.date ?? today(timeZone),timeZone)

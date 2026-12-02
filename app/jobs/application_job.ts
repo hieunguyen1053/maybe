@@ -3,7 +3,7 @@ import { shiftDate } from '../models/period'
 import { accountInput, destroyAccount, getAccount, insertAccount, insertEntry, openingAnchorStatement, type Account, type Category, type Entry, type Security, type Merchant } from '../models/ledger'
 import { currency, decimal, Money } from '../../lib/money'
 import { isFamilyExportMessage, processFamilyExport, scheduleFamilyExports } from './family_data_export_job'
-import { actionsFor, matchesRule, type Rule } from '../models/rule'
+import { actionsFor, familyRules, findRule, matchesRule, ruleTransactions, type Rule } from '../models/rule'
 import { enrich } from '../models/provider/openai'
 import { autoMatchImportedTransfers } from '../models/transfer/matcher'
 import { importRowValues, type DraftRow } from '../models/import/row'
@@ -308,7 +308,7 @@ function newRuleJob(db:D1Database,rule:Rule) {
 
 async function ruleSyncStep(env:Bindings,job:Job) {
   const db=env.DB
-  const rules=await rows<Rule>(db,'SELECT * FROM rules WHERE active=1 AND id>? ORDER BY id LIMIT 20',job.cursor)
+  const rules=await rows<Rule>(db,`SELECT * FROM rules WHERE active=1 AND ${familyRules} AND id>? ORDER BY id LIMIT 20`,job.cursor)
   if(!rules.length) {
     await complete(db,job.id).run()
     return false
@@ -694,8 +694,8 @@ async function revertStep(env:Bindings, job: Job) {
 }
 
 export async function runRule(env: Bindings, id: string, ignoreAttributeLocks = false) {
-  const rule = await first<Rule>(env.DB, 'SELECT * FROM rules WHERE id = ? AND active = 1', id)
-  if (!rule) throw new InputError('Rule is inactive or does not exist.', 404)
+  const rule = await findRule(env.DB,id)
+  if (!rule?.active) throw new InputError('Rule is inactive or does not exist.',404)
   const jobId = crypto.randomUUID()
   await sql(env.DB, "INSERT INTO jobs(id,kind,ref,payload) VALUES (?,'rule',?,?)", jobId, id, JSON.stringify({rule,ignoreAttributeLocks})).run()
   await enqueue(env, jobId)
@@ -703,11 +703,15 @@ export async function runRule(env: Bindings, id: string, ignoreAttributeLocks = 
 
 async function ruleStep(env: Bindings, job: Job) {
   const db = env.DB
+  if (!await findRule(db,job.ref)) {
+    await complete(db,job.id).run()
+    return false
+  }
   const payload = JSON.parse(job.payload ?? '{}') as {rule?:Rule;ignoreAttributeLocks?:boolean}
   const rule = payload.rule ?? JSON.parse(job.payload ?? '{}') as Rule
   const ignoreLocks=payload.ignoreAttributeLocks === true
   const batch = await rows<Entry>(db,
-    "SELECT e.* FROM ledger e JOIN visible_accounts a ON a.id=e.account_id WHERE e.kind IN ('transaction','transfer') AND a.status IN ('active','draft') AND e.id > ? ORDER BY e.id LIMIT 20", job.cursor)
+    `SELECT e.* FROM ledger e JOIN visible_accounts a ON a.id=e.account_id WHERE ${ruleTransactions} AND e.id>? ORDER BY e.id LIMIT 20`,job.cursor)
   if (!batch.length) {
     await complete(db, job.id).run()
     return false
@@ -715,7 +719,7 @@ async function ruleStep(env: Bindings, job: Job) {
   const selector=JSON.stringify(batch.map((entry)=>entry.id))
   for (const action of actionsFor(rule)) {
     const current=await rows<Entry>(db,`SELECT e.* FROM ledger e JOIN visible_accounts a ON a.id=e.account_id
-      WHERE e.id IN (SELECT value FROM json_each(?)) AND e.kind IN ('transaction','transfer') AND a.status IN ('active','draft') ORDER BY e.id`,selector)
+      WHERE e.id IN (SELECT value FROM json_each(?)) AND ${ruleTransactions} ORDER BY e.id`,selector)
     const subset=current.filter((entry)=>matchesRule(entry,rule))
     if(!subset.length) continue
     const actionSelector=JSON.stringify(subset.map((entry)=>entry.id))

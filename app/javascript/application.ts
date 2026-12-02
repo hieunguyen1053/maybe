@@ -12,6 +12,9 @@ import BulkSelect from './controllers/bulk_select_controller'
 import Hotkey from './controllers/hotkey_controller'
 import ListKeyboardNavigation from './controllers/list_keyboard_navigation_controller.js'
 import LedgerUpdates from './controllers/ledger_updates_controller'
+import RulesForm from './controllers/rules_controller.js'
+import RuleConditions from './controllers/rule/conditions_controller.js'
+import RuleActions from './controllers/rule/actions_controller.js'
 import Chart from './controllers/time_series_chart_controller'
 import Sankey from './controllers/sankey_chart_controller'
 import Donut from './controllers/donut_chart_controller'
@@ -43,6 +46,9 @@ class WorkerAppLayout extends AppLayout {
 
 app.register('app-layout', WorkerAppLayout)
 app.register('ledger-updates', LedgerUpdates)
+app.register('rules', RulesForm)
+app.register('rule--conditions', RuleConditions)
+app.register('rule--actions', RuleActions)
 app.register('theme', Theme)
 app.register('auto-submit-form', AutoSubmitForm)
 app.register('category', Category)
@@ -108,42 +114,6 @@ class BudgetForm extends Controller<HTMLFormElement> {
   }
 }
 app.register('budget-form',BudgetForm)
-
-class RuleCondition extends Controller<HTMLElement> {
-  static targets=['field','operator','textValue','merchantValue','textInput','merchantSelect']
-  static values={operatorOptions:Object}
-  declare fieldTarget:HTMLSelectElement
-  declare operatorTarget:HTMLSelectElement
-  declare textValueTarget:HTMLElement
-  declare merchantValueTarget:HTMLElement
-  declare textInputTarget:HTMLInputElement
-  declare merchantSelectTarget:HTMLSelectElement
-  declare operatorOptionsValue:Record<string,{value:string;label:string}[]>
-
-  connect() { this.sync() }
-
-  sync() {
-    const kind=this.fieldTarget.value
-    const options=this.operatorOptionsValue[kind]??[]
-    const selected=this.operatorTarget.value
-    this.operatorTarget.replaceChildren(...options.map(({value,label})=>{
-      const option=document.createElement('option')
-      option.value=value
-      option.textContent=label
-      return option
-    }))
-    this.operatorTarget.value=options.some(({value})=>value===selected)?selected:options[0]?.value??''
-    const isMerchant=kind==='merchant'
-    this.textValueTarget.hidden=isMerchant
-    this.merchantValueTarget.hidden=!isMerchant
-    this.textInputTarget.disabled=isMerchant
-    this.merchantSelectTarget.disabled=!isMerchant
-    this.textInputTarget.type=kind==='amount'?'number':'text'
-    if(kind==='amount') this.textInputTarget.step='any'
-    else this.textInputTarget.removeAttribute('step')
-  }
-}
-app.register('rule-condition',RuleCondition)
 
 class TradeForm extends Controller<HTMLFormElement> {
   connect() {
@@ -382,22 +352,7 @@ class MfaQr extends Controller<HTMLCanvasElement> {
   connect() { void QRCode.toCanvas(this.element, this.uriValue, { width: 160 }).catch(() => { this.element.hidden = true }) }
 }
 
-class RuleAction extends Controller {
-  connect() { this.sync() }
-  sync() {
-    const kind = this.element.querySelector<HTMLSelectElement>('select[name^="action_kind_"]')?.value
-    for (const section of this.element.querySelectorAll<HTMLElement>('[data-rule-for]')) {
-      const active = section.dataset.ruleFor === kind
-      section.hidden = !active
-      section.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input, select').forEach((field) => {
-        field.disabled = !active
-      })
-    }
-  }
-}
-
 app.register('csv-upload', CsvUpload)
 app.register('avatar-upload', AvatarUpload)
 app.register('refresh-page', RefreshPage)
 app.register('mfa-qr', MfaQr)
-app.register('rule-action', RuleAction)

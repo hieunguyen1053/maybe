@@ -64,12 +64,12 @@ export function TurboFrame({ id, source, loading, children, classes }: {
   return <turbo-frame id={id} src={source} loading={loading} class={classes}>{children}</turbo-frame>
 }
 
-export function Dialog({ title, children, variant = 'modal', subtitle, header, frame, backHref }: {
-  title: Child; children?: Child; variant?: 'modal' | 'drawer'; subtitle?: string; header?: Child; frame?: string; backHref?: string
+export function Dialog({ title, children, variant = 'modal', subtitle, header, frame, backHref, reloadOnClose = false }: {
+  title: Child; children?: Child; variant?: 'modal' | 'drawer'; subtitle?: string; header?: Child; frame?: string; backHref?: string;reloadOnClose?:boolean
 }) {
   const drawer = variant === 'drawer'
   return <TurboFrame id={frame ?? variant}><dialog class={`w-full h-full bg-transparent theme-dark:backdrop:bg-alpha-black-900 backdrop:bg-overlay ${drawer ? 'lg:p-3' : 'lg:p-1'}`}
-    data-controller="DS--dialog hotkey" data-DS--dialog-auto-open-value="true" data-DS--dialog-reload-on-close-value="false"
+    data-controller="DS--dialog hotkey" data-DS--dialog-auto-open-value="true" data-DS--dialog-reload-on-close-value={String(reloadOnClose)}
     data-action="mousedown->DS--dialog#clickOutside keydown.esc->DS--dialog#close">
     <div class={`flex h-full w-full ${drawer ? 'items-end justify-end' : 'items-center justify-center'}`}>
       <div class={`flex flex-col bg-container rounded-xl shadow-border-xs mx-3 lg:mx-0 w-full overflow-hidden ${drawer ? 'lg:w-[550px] h-full' : 'max-h-full lg:max-w-[550px]'}`}

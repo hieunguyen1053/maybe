@@ -1,22 +1,36 @@
 import { Hono } from 'hono'
 import type { Environment } from '../../config/worker_types'
-import { first, InputError, rows, sql } from '../models/application_record'
-import { form, redirect, render } from './application_controller'
-import { actionsFor, groupsFor, matchesRule, saveRule, type Rule, type RuleAction } from '../models/rule'
-import { assignedMerchants, choices, type Category, type Merchant, type Tag } from '../models/ledger'
-import { Empty, Field, Heading, itemOptions, Panel, PostButton, resourceDeletionConfirm, Select } from '../views/layouts/application'
+import { familyCurrency, first, InputError, rows, sql } from '../models/application_record'
+import { backPath, form, noticePath, redirect, render, type AppContext } from './application_controller'
+import { actionsFor, familyRules, findRule, groupsFor, matchesRule, ruleDraft, ruleTransactions, saveRule, type Rule, type RuleAction } from '../models/rule'
+import { assignedMerchants, choices, type Entry } from '../models/ledger'
+import { Empty, Heading, Panel, resourceDeletionConfirm } from '../views/layouts/application'
+import { actionLabels, RuleEditor, type RuleChoices } from '../views/rules/_form'
+import { actionTypes } from '../models/rule/editor_params'
 import { runRule } from '../jobs/application_job'
 import { Buttonish, Dialog } from '../components/DS/buttonish'
 import { Menu } from '../components/DS/menu'
 
 export const ruleRoutes = new Hono<Environment>()
 
-const actionLabels = {
-  category: 'Set transaction category', merchant: 'Set transaction merchant', tag: 'Set transaction tags', rename: 'Set transaction name',
-  ai_category: 'Auto-categorize transactions with AI ($$)', ai_merchant: 'Auto-detect merchants with AI ($$)',
+const stream = 'text/vnd.turbo-stream.html'
+const streamHeaders = { 'Content-Type':stream + '; charset=UTF-8', Vary:'Accept' }
+const emptyRule:Rule = {id:'',name:null,active:0,effective_date:null,conditions:'[]',action:'[]'}
+
+async function editor(c:AppContext,rule:Rule,saved?:Rule,error?:string) {
+  const [baseValues,assigned,currency] = await Promise.all([
+    choices(c.env.DB),assignedMerchants(c.env.DB),familyCurrency(c.env.DB),
+  ])
+  return render(c,saved?'Edit rule':'New rule',<RuleEditor rule={rule} saved={saved} error={error} currency={currency}
+    values={{...baseValues,assignedMerchants:assigned}} ai={Boolean(c.env.OPENAI_API_KEY)} />,error?422:200,{frame:'modal'})
 }
 
-type RuleChoices = { categories: Category[]; merchants: Merchant[]; assignedMerchants: Merchant[]; tags: Tag[] }
+async function invalidEditor(c:AppContext,error:unknown,input:Record<string,unknown>,saved?:Rule) {
+  if (!(error instanceof InputError)||error.status!==422||c.req.header('Accept')?.includes('application/json')) throw error
+  let draft = saved??emptyRule
+  try { draft = ruleDraft(input,saved) } catch { /* Keep the saved rule if the submitted fields are malformed. */ }
+  return editor(c,draft,saved,error.message)
+}
 
 function actionValueLabel(action: RuleAction, values: RuleChoices) {
   if (action.kind === 'category') return values.categories.find((item) => item.id === action.value)?.name ?? ''
@@ -46,92 +60,22 @@ function ruleDateLabel(value: string) {
 }
 
 ruleRoutes.get('/rules/new',async(c)=>{
-  const [baseValues, assigned] = await Promise.all([choices(c.env.DB), assignedMerchants(c.env.DB)])
-  const values: RuleChoices = { ...baseValues, assignedMerchants: assigned }
-  const requested=c.req.query('action_type')
-  const initialKind:Record<string,RuleAction['kind']>={set_transaction_category:'category',set_transaction_merchant:'merchant',set_transaction_tags:'tag',set_transaction_name:'rename'}
-  const kind=requested ? initialKind[requested] : undefined
-  const initialValue=c.req.query('action_value')
-  const draft:Rule={id:'',name:'',active:1,conditions:'[]',effective_date:'1900-01-01',
-    action:JSON.stringify(kind?[{kind,value:kind==='rename'?null:initialValue??null}]:[])}
-  return render(c,'New rule',<Dialog title="New rule">
-    <form method="post" action="/rules" data-turbo-frame="_top" class="grid gap-3">
-      <RuleFields rule={draft} values={values} ai={Boolean(c.env.OPENAI_API_KEY)} />
-      <Buttonish type="submit">Save rule</Buttonish>
-    </form>
-  </Dialog>,200,{frame:'modal'})
-})
-
-function RuleFields({ rule, values, ai }: { rule?: Rule; values: RuleChoices; ai: boolean }) {
-  const groups = rule ? groupsFor(rule) : []
-  const actions = rule ? actionsFor(rule) : []
-  const actionOptions = Object.entries(actionLabels).filter(([kind]) => ai || !kind.startsWith('ai_') || actions.some((action) => action.kind === kind))
-    .map(([value, label]) => ({ value, label }))
-  const operatorOptions={
-    name:[{value:'contains',label:'contains'},{value:'=',label:'is'}],
-    amount:[{value:'>',label:'greater than'},{value:'>=',label:'at least'},{value:'<',label:'less than'},
-      {value:'<=',label:'at most'},{value:'=',label:'is equal to'}],
-    merchant:[{value:'=',label:'is'}],
+  const type = c.req.query('action_type')
+  const value = c.req.query('action_value')
+  const fields:Record<string,unknown> = {'rule[resource_type]':c.req.query('resource_type')??'transaction'}
+  if (type && (Object.values(actionTypes) as string[]).includes(type)) {
+    fields['rule[actions_attributes][0][action_type]'] = type
+    fields['rule[actions_attributes][0][value]'] = value
   }
-  const allOperators=[...operatorOptions.name,...operatorOptions.amount,...operatorOptions.merchant]
-  return <>
-    <Field name="name" label="Name" value={rule?.name} required />
-    <Field name="effective_date" label="Effective date" type="date" value={rule?.effective_date === '1900-01-01' ? '' : rule?.effective_date} />
-    <div class="sm:col-span-2"><h3>Conditions</h3><div class="mt-2 grid gap-2">
-      {Array.from({ length: 4 }, (_, g) => <details class="rounded-lg border border-secondary p-3" open={g === 0 || Boolean(groups[g])}>
-        <summary class="cursor-pointer text-sm">Condition group {g + 1}</summary>
-        <div class="mt-2 space-y-2"><Select label="Match" name={`group_${g}_operator`} selected={groups[g]?.operator ?? 'and'}
-          options={[{ value: 'and', label: 'All conditions (AND)' }, { value: 'or', label: 'Any condition (OR)' }]} />
-          {Array.from({ length: 4 }, (_, index) => {
-            const condition = groups[g]?.conditions[index]
-            const input = `condition_${g}_${index}_`
-            const isMerchant=condition?.field==='merchant'
-            return <div class="grid gap-2 sm:grid-cols-3" data-controller="rule-condition"
-              data-rule-condition-operator-options-value={JSON.stringify(operatorOptions)} data-action="change->rule-condition#sync">
-              <Select label="Condition" name={input + 'field'} placeholder="(none)" selected={condition?.field}
-                data-rule-condition-target="field"
-                options={[{ value: 'name', label: 'Transaction name' }, { value: 'amount', label: 'Amount' }, { value: 'merchant', label: 'Merchant' }]} />
-              <Select label="Operator" name={input + 'operator'} selected={condition?.operator} options={allOperators} data-rule-condition-target="operator" />
-              <div data-rule-condition-target="textValue" hidden={isMerchant}>
-                <Field label="Value" name={input + 'value'} value={!isMerchant?condition?.value:undefined}
-                  type={condition?.field==='amount'?'number':'text'} step={condition?.field==='amount'?'any':undefined}
-                  data-rule-condition-target="textInput" disabled={isMerchant} />
-              </div>
-              <div data-rule-condition-target="merchantValue" hidden={!isMerchant}>
-                <Select label="Value" name={input + 'value'} options={itemOptions(values.assignedMerchants)} placeholder="Select a merchant"
-                  selected={isMerchant?condition?.value:undefined} required={isMerchant} disabled={!isMerchant}
-                  data-rule-condition-target="merchantSelect" />
-              </div>
-            </div>
-          })}
-        </div>
-      </details>)}
-    </div></div>
-    <div class="sm:col-span-2"><h3>Actions</h3><div class="mt-2 grid gap-2">
-      {Array.from({ length: 6 }, (_, index) => {
-        const action = actions[index]
-        return <details class="rounded-lg border border-secondary p-3" open={index === 0 || Boolean(action)}>
-          <summary class="cursor-pointer text-sm">Action {index + 1}</summary>
-          <div data-controller="rule-action" data-action="change->rule-action#sync" class="mt-2 grid gap-3">
-            <Select name={'action_kind_' + index} label="Action" options={actionOptions} placeholder="(none)" selected={action?.kind} />
-            <div data-rule-for="category" hidden><Select name={`action_value_${index}_category`} label="Category" placeholder="Select a Category" options={itemOptions(values.categories)} selected={action?.value} required /></div>
-            <div data-rule-for="merchant" hidden><Select name={`action_value_${index}_merchant`} label="Merchant" placeholder="Select a Merchant" options={itemOptions(values.merchants)} selected={action?.value} required /></div>
-            <div data-rule-for="tag" hidden><Select name={`action_value_${index}_tag`} label="Tag" placeholder="Select a Tag" options={itemOptions(values.tags)} selected={action?.value} required /></div>
-            <div data-rule-for="rename" hidden><Field name={`action_value_${index}_rename`} label="New name" value={action?.kind === 'rename' ? action.value ?? undefined : undefined} required /></div>
-          </div>
-        </details>
-      })}
-    </div></div>
-    <Select name="active" label="Status" options={[{ value: '1', label: 'Active' }, { value: '0', label: 'Paused' }]} selected={String(rule?.active ?? 1)} />
-  </>
-}
+  return editor(c,ruleDraft(fields))
+})
 
 ruleRoutes.get('/rules', async (c) => {
   const sortBy = c.req.query('sort_by') === 'updated_at' ? 'updated_at' : 'name'
   const direction = c.req.query('direction') === 'desc' ? 'DESC' : 'ASC'
   const [rules, jobs, baseValues, assigned] = await Promise.all([
-    rows<Rule>(c.env.DB, `SELECT * FROM rules ORDER BY ${sortBy} ${direction}`),
-    rows<{ ref: string; state: string; error: string | null }>(c.env.DB, "SELECT ref,state,error FROM jobs WHERE kind='rule' ORDER BY created_at DESC LIMIT 25"),
+    rows<Rule>(c.env.DB, `SELECT * FROM rules WHERE ${familyRules} ORDER BY ${sortBy} ${direction} NULLS ${direction==='ASC'?'LAST':'FIRST'},id`),
+    rows<{ ref: string; state: string; error: string | null }>(c.env.DB, `SELECT ref,state,error FROM jobs WHERE kind='rule' AND ref IN (SELECT id FROM rules WHERE ${familyRules}) ORDER BY created_at DESC LIMIT 25`),
     choices(c.env.DB),
     assignedMerchants(c.env.DB),
   ])
@@ -161,12 +105,12 @@ ruleRoutes.get('/rules', async (c) => {
       const job = jobs.find((item) => item.ref === rule.id)
       const conditions = groupsFor(rule)
       const actions = actionsFor(rule)
-      const firstCondition = conditions[0]?.conditions[0]
+      const firstCondition = conditions.find((group)=>group.conditions.length)?.conditions[0]
       const firstAction = actions[0]
       return <li class="py-3">
         <div class={`flex flex-wrap items-center justify-between gap-3 ${rule.active === 1 ? 'text-primary' : 'text-secondary'}`}>
           <div class="space-y-1.5 text-sm">
-            <h3 class="font-medium text-md">{rule.name}</h3>
+            {rule.name && <h3 class="font-medium text-md">{rule.name}</h3>}
             {firstCondition && <div class="flex items-center gap-2 mt-1">
               <span class="w-16 shrink-0 font-mono text-xs text-secondary">IF</span>
               <p class="m-0 flex flex-wrap items-center gap-1.5"><span class="rounded-full border border-secondary px-2 py-1">{conditionText(firstCondition, values)}</span>
@@ -180,17 +124,18 @@ ruleRoutes.get('/rules', async (c) => {
             <div class="flex items-center gap-2 mt-1">
               <span class="w-16 shrink-0 font-mono text-xs text-secondary">FOR</span>
               <p class="m-0 flex flex-wrap items-center gap-1.5"><span class="rounded-full border border-secondary px-2 py-1">
-                {rule.effective_date === '1900-01-01' ? 'All past and future transactions' : `Transactions on or after ${ruleDateLabel(rule.effective_date)}`}
+                {!rule.effective_date || rule.effective_date === '1900-01-01' ? 'All past and future transactions' : `Transactions on or after ${ruleDateLabel(rule.effective_date)}`}
               </span></p>
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-3">
             <form method="post" action={`/rules/${rule.id}`} data-controller="auto-submit-form" class="flex items-center gap-2">
-              <input type="hidden" name="active" value="0" />
-              <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="active" value="1" checked={rule.active === 1}
+              <input type="hidden" name="_method" value="patch" />
+              <input type="hidden" name="rule[active]" value="0" />
+              <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="rule[active]" value="1" checked={rule.active === 1}
                 data-auto-submit-form-target="auto" />Active</label>
             </form>
-            <Menu label={`Actions for ${rule.name}`} items={[
+            <Menu label={`Actions for ${rule.name??'unnamed rule'}`} items={[
               { text: 'Edit', href: `/rules/${rule.id}/edit`, icon: 'pencil', frame: 'modal' },
               { text: 'Re-apply rule', href: `/rules/${rule.id}/confirm`, icon: 'refresh-cw', frame: 'modal' },
               { text: 'Delete', href: `/rules/${rule.id}`, icon: 'trash-2', method: 'delete', confirm: resourceDeletionConfirm('rule') },
@@ -206,63 +151,91 @@ ruleRoutes.get('/rules', async (c) => {
     </> : <Empty>No rules yet.</Empty>}</Panel>
   </>)
 })
-ruleRoutes.post('/rules', async (c) => { const id = await saveRule(c.env.DB, await form(c)); return redirect(c, '/rules/' + id + '/confirm') })
-ruleRoutes.get('/rules/:id/edit', async (c) => {
-  const id = c.req.param('id')
-  const [rule, baseValues, assigned] = await Promise.all([
-    first<Rule>(c.env.DB, 'SELECT * FROM rules WHERE id=?', id), choices(c.env.DB), assignedMerchants(c.env.DB),
-  ])
-  if (!rule) return c.notFound()
-  const values: RuleChoices = { ...baseValues, assignedMerchants: assigned }
-  return render(c, 'Edit rule', <Dialog title="Edit rule">
-    <form method="post" action={`/rules/${id}`} data-turbo-frame="_top" class="grid gap-3">
-      <RuleFields rule={rule} values={values} ai={Boolean(c.env.OPENAI_API_KEY)} />
-      <Buttonish type="submit">Save changes</Buttonish>
-    </form>
-  </Dialog>, 200, { frame: 'modal' })
-})
-ruleRoutes.on(['PUT', 'PATCH', 'POST'], '/rules/:id', async (c) => {
-  const data = await form(c)
-  const keys = Object.keys(data).filter((key) => key !== '_method')
-  if (keys.length === 1 && keys[0] === 'active') {
-    const submitted = data.active
-    const value = Array.isArray(submitted) ? submitted.at(-1) : submitted
-    if (value !== '0' && value !== '1') throw new InputError('Invalid rule status')
-    await sql(c.env.DB, 'UPDATE rules SET active=?,updated_at=? WHERE id=?', Number(value), new Date().toISOString(), c.req.param('id')).run()
-    return redirect(c, '/rules', 'Rule updated')
+ruleRoutes.post('/rules',async(c)=>{
+  const input = await form(c)
+  try {
+    const id = await saveRule(c.env.DB,input)
+    return redirect(c,'/rules/'+id+'/confirm')
+  } catch (error) {
+    return invalidEditor(c,error,input)
   }
-  await saveRule(c.env.DB, data, c.req.param('id'))
-  return redirect(c, '/rules', 'Rule updated')
-})
-ruleRoutes.get('/rules/:id/confirm', async (c) => {
-  const rule = await first<Rule>(c.env.DB, 'SELECT * FROM rules WHERE id=?', c.req.param('id'))
-  if (!rule) return c.notFound()
-  const entries = await rows<import('../models/ledger').Entry>(c.env.DB,
-    "SELECT * FROM ledger WHERE kind IN ('transaction','transfer') AND date>=? ORDER BY id", rule.effective_date)
-  const count = entries.filter((entry) => matchesRule(entry, rule)).length
-  return render(c, 'Confirm changes', <Dialog title={rule.name}>
-    <p class="text-secondary text-sm mb-4">You are about to apply this rule to <span class="text-primary font-medium">{count} transactions</span> that meet the specified rule criteria.</p>
-    <form action={'/rules/' + rule.id + '/apply'} method="post" data-turbo-frame="_top">
-      <Buttonish type="submit" classes="w-full justify-center">Confirm changes</Buttonish>
-    </form>
-  </Dialog>, 200, { frame: 'modal' })
-})
-ruleRoutes.post('/rules/:id/apply', async (c) => {
-  const id=c.req.param('id')
-  await sql(c.env.DB, 'UPDATE rules SET active=1,updated_at=? WHERE id=?', new Date().toISOString(), id).run()
-  await runRule(c.env, id, true)
-  return redirect(c, '/rules', 'Transaction rule activated')
-})
-ruleRoutes.get('/rules/:id/status', async (c) => {
-  const active = await first(c.env.DB, "SELECT id FROM jobs WHERE kind='rule' AND ref=? AND state IN ('pending','running') LIMIT 1", c.req.param('id'))
-  return c.json({ active: Boolean(active) })
-})
-ruleRoutes.delete('/rules/:id', async (c) => {
-  await sql(c.env.DB, 'DELETE FROM rules WHERE id=?', c.req.param('id')).run()
-  return redirect(c, '/rules', 'Rule deleted')
-})
-ruleRoutes.delete('/rules/destroy_all', async (c) => {
-  await sql(c.env.DB, 'DELETE FROM rules').run()
-  return redirect(c, '/rules', 'All rules deleted')
 })
 
+ruleRoutes.get('/rules/:id/edit',async(c)=>{
+  const rule = await findRule(c.env.DB,c.req.param('id'))
+  if (!rule) return c.notFound()
+  return editor(c,rule,rule)
+})
+
+ruleRoutes.on(['PUT','PATCH','POST'],'/rules/:id',async(c)=>{
+  const rule = await findRule(c.env.DB,c.req.param('id'))
+  if (!rule) return c.notFound()
+  const input = await form(c)
+  try {
+    const keys = Object.keys(input).filter((key)=>key!=='_method')
+    if (keys.length===1 && ['active','rule[active]'].includes(keys[0])) {
+      const active = ruleDraft(input,rule).active
+      const changed = await sql(c.env.DB,'UPDATE rules SET active=?,updated_at=? WHERE id=? AND '+familyRules,
+        active,new Date().toISOString(),rule.id).run()
+      if (!changed.meta.changes) return c.notFound()
+    } else await saveRule(c.env.DB,input,rule.id)
+  } catch (error) {
+    return invalidEditor(c,error,input,rule)
+  }
+  const destination = backPath(c,'/rules')
+  if (c.req.header('Accept')?.includes(stream)) {
+    return c.html(<turbo-stream action="redirect" target={noticePath(destination,'Rule updated')}><template></template></turbo-stream>,200,streamHeaders)
+  }
+  return redirect(c,destination,'Rule updated')
+})
+
+ruleRoutes.get('/rules/:id/confirm',async(c)=>{
+  const db = c.env.DB
+  const rule = await findRule(db,c.req.param('id'))
+  if (!rule) return c.notFound()
+  let count = 0
+  let cursor = ''
+  for (;;) {
+    const entries = await rows<Pick<Entry,'id'|'name'|'amount'|'date'|'merchant_id'>>(db,
+      'SELECT e.id,e.name,e.amount,e.date,e.merchant_id FROM ledger e JOIN visible_accounts a ON a.id=e.account_id WHERE '+
+      ruleTransactions+' AND (? IS NULL OR e.date>=?) AND e.id>? ORDER BY e.id LIMIT 250',rule.effective_date,rule.effective_date,cursor)
+    count += entries.filter((entry)=>matchesRule(entry,rule)).length
+    if (entries.length<250) break
+    cursor = entries.at(-1)!.id
+  }
+  const title = rule.name?'Confirm changes to "'+rule.name+'"':'Confirm changes'
+  return render(c,title,<Dialog title={title} reloadOnClose={c.req.header('Turbo-Frame')==='modal'}>
+    <p class="text-secondary text-sm mb-4">You are about to apply this rule to <span class="text-primary font-medium">{count} transactions</span>{' '}
+      that meet the specified rule criteria. Please confirm if you wish to proceed with this change.</p>
+    <form action={'/rules/'+rule.id+'/apply'} method="post" data-turbo-frame="_top">
+      <Buttonish type="submit" classes="w-full justify-center">Confirm changes</Buttonish>
+    </form>
+  </Dialog>,200,{frame:'modal'})
+})
+
+ruleRoutes.post('/rules/:id/apply',async(c)=>{
+  const id = c.req.param('id')
+  const result = await sql(c.env.DB,'UPDATE rules SET active=1,updated_at=? WHERE id=? AND '+familyRules,
+    new Date().toISOString(),id).run()
+  if (!result.meta.changes) return c.notFound()
+  await runRule(c.env,id,true)
+  return redirect(c,backPath(c,'/rules'),'Transaction rule activated')
+})
+
+ruleRoutes.get('/rules/:id/status',async(c)=>{
+  const rule = await findRule(c.env.DB,c.req.param('id'))
+  if (!rule) return c.notFound()
+  const active = await first(c.env.DB,"SELECT id FROM jobs WHERE kind='rule' AND ref=? AND state IN ('pending','running') LIMIT 1",rule.id)
+  return c.json({active:Boolean(active)})
+})
+
+ruleRoutes.delete('/rules/destroy_all',async(c)=>{
+  await sql(c.env.DB,'DELETE FROM rules WHERE '+familyRules).run()
+  return redirect(c,'/rules','All rules deleted')
+})
+
+ruleRoutes.delete('/rules/:id',async(c)=>{
+  const deleted = await sql(c.env.DB,'DELETE FROM rules WHERE id=? AND '+familyRules,c.req.param('id')).run()
+  if (!deleted.meta.changes) return c.notFound()
+  return redirect(c,'/rules','Rule deleted')
+})

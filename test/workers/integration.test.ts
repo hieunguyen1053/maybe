@@ -16,7 +16,7 @@ import { buildFamilyArchive } from '../../app/models/family/data_exporter'
 import type { SankeyData } from '../../app/models/income_statement/cashflow_sankey'
 import { insertEntry, queryEntries, saveAccount, saveBudget, saveBudgetCategory, saveLabel, saveSecurity, saveTrade, saveTransaction, saveTransfer, saveValuation } from '../../app/models/ledger'
 import { autoMatchTransfer } from '../../app/models/transfer/matcher'
-import { saveRule } from '../../app/models/rule'
+import { actionsFor, findRule, groupsFor, saveRule } from '../../app/models/rule'
 import type { Bindings } from '../../config/worker_types'
 import worker from '../../config/routes'
 
@@ -1393,6 +1393,9 @@ describe('iFinance in the Workers runtime', () => {
       const data = await list.json<{transactions:{name:string}[];pagination:{total_count:number}}>()
       expect(data.pagination.total_count).toBe(1)
       expect(data.transactions.map(({name})=>name)).toEqual(['Above zero'])
+      await saveTransaction(db,{account_id:account,name:'Below zero',amount:'-0.0001',currency:'VND',date})
+      const upper = await app.fetch(host+url+'?'+new URLSearchParams({account_id:account,max_amount:'-0.00001'}),{headers})
+      expect(await upper.json()).toMatchObject({transactions:[{name:'Below zero'}],pagination:{total_count:1}})
       expect((await app.fetch(host+url+'?start_date=invalid',{headers})).status).toBe(400)
 
       await sql(db,"UPDATE api_keys SET scope='read' WHERE id=?",keyId).run()
@@ -3962,6 +3965,78 @@ describe('iFinance in the Workers runtime', () => {
     expect(await first(db, "SELECT category_id FROM entries WHERE name='coffee'")).toEqual({ category_id: null })
   })
 
+  test('edits Rails nested rule fields and activates a new rule only after confirmation', async () => {
+    const db = env.DB
+    const account = await saveAccount(db,{name:'Nested rule test account',type:'depository',currency:'VND'})
+    const entry = await saveTransaction(db,{account_id:account,name:'Nested rule matching fixture',date:today(),amount:'42',currency:'VND'})
+    let ruleId:string|undefined
+    try {
+      const empty = await app.fetch(host+'/rules',{method:'POST',headers:{Cookie:owner,Origin:host,'Turbo-Frame':'modal'},
+        body:new URLSearchParams({'rule[resource_type]':'transaction','rule[name]':'Rule requiring an action'})})
+      expect(empty.status).toBe(422)
+      const error = await empty.text()
+      expect(error).toContain('<turbo-frame id="modal">')
+      expect(error).toContain('Every rule must have at least 1 action.')
+      expect(error).toContain('value="Rule requiring an action"')
+
+      const input:Record<string,string> = {'rule[resource_type]':'transaction','rule[name]':'',
+        'rule[actions_attributes][0][action_type]':'set_transaction_name','rule[actions_attributes][0][value]':'Nested rule approved name'}
+      for (let index=0;index<5;index++) {
+        const prefix = `rule[conditions_attributes][${index}]`
+        input[`${prefix}[condition_type]`] = 'transaction_name'
+        input[`${prefix}[operator]`] = 'like'
+        input[`${prefix}[value]`] = 'Nested rule matching fixture'
+      }
+      const compound = 'rule[conditions_attributes][5]'
+      input[`${compound}[condition_type]`] = 'compound'
+      input[`${compound}[operator]`] = 'or'
+      input[`${compound}[sub_conditions_attributes][0][condition_type]`] = 'transaction_amount'
+      input[`${compound}[sub_conditions_attributes][0][operator]`] = '='
+      input[`${compound}[sub_conditions_attributes][0][value]`] = '42'
+      input[`${compound}[sub_conditions_attributes][1][condition_type]`] = 'transaction_name'
+      input[`${compound}[sub_conditions_attributes][1][operator]`] = '='
+      input[`${compound}[sub_conditions_attributes][1][value]`] = 'No match'
+      const created = await form('/rules',input,owner)
+      expect(created.status).toBe(303)
+      ruleId = created.headers.get('Location')!.split('/')[2]
+      const saved = (await findRule(db,ruleId))!
+      expect(saved).toMatchObject({name:null,effective_date:null,active:0})
+      const groups = groupsFor(saved)
+      expect(groups).toHaveLength(6)
+      expect(groups[5]).toMatchObject({compound:true,operator:'or'})
+      expect(groups[5].conditions).toHaveLength(2)
+      const confirmation = await app.fetch(host+`/rules/${ruleId}/confirm`,{headers:{Cookie:owner,'Turbo-Frame':'modal'}})
+      expect(await confirmation.text()).toContain('>1 transactions</span>')
+      expect(await first(db,"SELECT id FROM jobs WHERE kind='rule' AND ref=?",ruleId)).toBeNull()
+      expect(await first(db,'SELECT name FROM entries WHERE id=?',entry)).toEqual({name:'Nested rule matching fixture'})
+
+      const action = actionsFor(saved)[0]
+      const edited = await form(`/rules/${ruleId}`,{
+        'rule[name]':'Approved rule',
+        'rule[conditions_attributes][0][id]':groups[0].id,'rule[conditions_attributes][0][_destroy]':'1',
+        'rule[actions_attributes][0][id]':action.id,'rule[actions_attributes][0][value]':'Revised action result',
+      },owner)
+      expect(edited.status).toBe(303)
+      const revised = (await findRule(db,ruleId))!
+      expect(revised).toMatchObject({name:'Approved rule',active:0})
+      expect(groupsFor(revised).map(({id})=>id)).toEqual(groups.slice(1).map(({id})=>id))
+      expect(actionsFor(revised)).toEqual([{id:action.id,kind:'rename',value:'Revised action result'}])
+
+      expect((await form(`/rules/${ruleId}/apply`,{},owner)).status).toBe(303)
+      expect((await findRule(db,ruleId))?.active).toBe(1)
+      const job = (await first<{id:string}>(db,"SELECT id FROM jobs WHERE kind='rule' AND ref=?",ruleId))!
+      for (let step=0;step<20;step++) {
+        await processJob(env,job.id)
+        const state = await first<{state:string}>(db,'SELECT state FROM jobs WHERE id=?',job.id)
+        if (state?.state==='complete') break
+      }
+      expect(await first(db,'SELECT name FROM entries WHERE id=?',entry)).toEqual({name:'Revised action result'})
+    } finally {
+      await db.batch([sql(db,'DELETE FROM jobs WHERE ref=?',ruleId??''),sql(db,'DELETE FROM rules WHERE id=?',ruleId??''),
+        sql(db,'DELETE FROM accounts WHERE id=?',account),touchLedger(db)])
+    }
+  })
+
   test('honors Rails attribute locks and replaces tags when a rule runs', async () => {
     const accountId=await saveAccount(env.DB,{name:'Rule lock account',type:'depository',currency:'VND'})
     const originalCategory=await saveLabel(env.DB,'categories',{name:'Rule lock original',classification:'expense'})
@@ -4085,7 +4160,7 @@ describe('iFinance in the Workers runtime', () => {
     await sql(db,'UPDATE rules SET active=0').run()
     const category=await saveLabel(db,'categories',{name:'Import auto category',classification:'expense'})
     const rule=await saveRule(db,{
-      name:'Categorize imported target',condition_0_0_field:'name',condition_0_0_operator:'contains',
+      name:'Categorize imported target',active:'1',condition_0_0_field:'name',condition_0_0_operator:'contains',
       condition_0_0_value:'scheduled rule category target',action_kind_0:'category',action_value_0_category:category,
     })
     const importId=await createDraft(db,'owner',{kind:'transactions',filename:'rule-sync.csv',headers:['date','name','amount']})

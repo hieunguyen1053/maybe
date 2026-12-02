@@ -1,5 +1,5 @@
 import { Controller } from '@hotwired/stimulus'
-import { morphElements, visit } from '@hotwired/turbo'
+import { FrameElement, morphElements, visit } from '@hotwired/turbo'
 
 const regions = ['[data-ledger-updates-content]', '[data-ledger-updates-panel]', '#account-sidebar-tabs', '#mobile-account-sidebar-tabs']
 
@@ -83,11 +83,20 @@ export default class extends Controller<HTMLElement> {
       const revision = Number(layout.dataset.ledgerUpdatesRevisionValue)
       if (!Number.isSafeInteger(revision) || revision<this.pendingRevision) return
 
+      const reloaded:Promise<void>[] = []
       for (const selector of regions) {
         const existing = this.element.querySelector(selector)
         const updated = layout.querySelector(selector)
-        if (existing && updated) morphElements(existing,updated,{ignoreActiveValue:true})
+        if (existing && updated) morphElements(existing,updated,{ignoreActiveValue:true,callbacks:{
+          beforeNodeMorphed:(current,replacement)=>{
+            if (!(current instanceof FrameElement) || !(replacement instanceof Element) || current.id!==replacement.id ||
+              current.getAttribute('refresh')!=='morph' || !current.src || current.getAttribute('src')!==replacement.getAttribute('src')) return true
+            reloaded.push(current.reload())
+            return false
+          },
+        }})
       }
+      await Promise.allSettled(reloaded)
       this.revisionValue = revision
       this.pendingRevision = Math.max(this.pendingRevision,revision)
       delay = 120

@@ -1,50 +1,67 @@
 import { Hono } from 'hono'
 import { first, InputError, rows, sql, touchLedger } from '../models/application_record'
-import { form, redirect, render } from './application_controller'
-import { deleteLabel, getEntry, saveLabel, type Category, type Merchant, type Tag } from '../models/ledger'
+import { backPath, form, redirect, redirectAlert, render, type AppContext } from './application_controller'
+import { deleteLabel, saveLabel, transactionDetail, type Category, type Merchant, type Tag } from '../models/ledger'
 import type { Environment } from '../../config/worker_types'
-import { Field, Heading, itemOptions, Panel, PostButton, resourceDeletionConfirm, Select } from '../views/layouts/application'
+import { Field, Heading, itemOptions, Notice, Panel, PostButton, resourceDeletionConfirm, Select } from '../views/layouts/application'
 import { Buttonish, Dialog, Icon, safeIconName } from '../components/DS/buttonish'
 import { Menu, type MenuItem } from '../components/DS/menu'
 import { categoryColors, categoryIconCodes, familyMerchantColors } from '../models/category'
+import { categoryDropdownId, transactionCategoryEditable } from '../views/transactions/_transaction_category'
+import { isTransferTransaction } from '../models/transaction'
 
 export const categoryRoutes = new Hono<Environment>()
 
-categoryRoutes.get('/category/dropdown', async (c) => {
-  const transactionId=c.req.query('transaction_id')
-  const transaction=transactionId ? await getEntry(c.env.DB,transactionId) : undefined
-  if(transaction && transaction.kind!=='transaction') throw new InputError('Transaction not found.',404)
-  const categories=await rows<Category>(c.env.DB,'SELECT * FROM categories ORDER BY name')
-  const roots=categories.filter((category)=>!category.parent_id)
-  const selected=transaction?.category_id ?? c.req.query('category_id')
-  const choose=(category:Category)=> transaction ? <form method="post" action={`/transactions/${transaction.id}/category`} data-turbo-frame="_top">
-    <input type="hidden" name="entry[entryable_attributes][id]" value={transaction!.id} />
-    <input type="hidden" name="entry[entryable_attributes][category_id]" value={category.id} />
-    <button class={`flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-sm hover:bg-surface-hover ${selected===category.id?'bg-surface-inset':''}`}>
-      {selected===category.id && <span aria-label="Selected">✓</span>}{category.parent_id && <span aria-hidden="true">↳</span>}{category.name}
-    </button>
-  </form> : <div class="rounded-lg px-2 py-1 text-sm">{category.name}</div>
-  return c.html(<turbo-frame id="category_dropdown"><div class="flex flex-col gap-2 p-2" data-controller="list-filter">
-    <input type="search" placeholder="Search categories" autocomplete="off" data-list-filter-target="input" data-action="list-filter#filter" class="form-field__input" />
+categoryRoutes.get('/category/dropdown',async(c)=>{
+  const db = c.env.DB
+  const transactionId = c.req.query('transaction_id')
+  const entry = transactionId ? await transactionDetail(db,transactionId) : undefined
+  if (entry && !transactionCategoryEditable(entry)) throw new InputError('Transaction not found.',404)
+  const categories = await rows<Category>(db,`SELECT * FROM categories WHERE family_id=(SELECT family_id FROM family_preferences WHERE id=1)
+    ORDER BY name,id`)
+  const selected = entry?entry.category_id:c.req.query('category_id')
+  const roots = categories.filter(({parent_id})=>!parent_id).sort((left,right)=>Number(right.id===selected)-Number(left.id===selected))
+  const frame = entry && c.req.header('Turbo-Frame')===categoryDropdownId(entry.id)?categoryDropdownId(entry.id):'category_dropdown'
+  const action = entry ? `/transactions/${entry.id}/category` : undefined
+  const choose = (category:Category) => <div class="filterable-item" data-filter-name={category.name}>
+    {entry?<form method="post" action={action} data-turbo-frame="_top">
+      <input type="hidden" name="_method" value="patch" />
+      <input type="hidden" name="entry[entryable_type]" value="Transaction" />
+      <input type="hidden" name="entry[entryable_attributes][id]" value={entry.transaction_id??entry.id} />
+      <input type="hidden" name="entry[entryable_attributes][category_id]" value={category.id} />
+      <button type="submit" class={`flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-sm hover:bg-surface-hover
+        ${selected===category.id?'bg-surface-inset':''}`}>
+        {selected===category.id&&<Icon name="check" size="sm" />}
+        {category.parent_id&&<Icon name="corner-down-right" size="sm" />}
+        <Icon name={safeIconName(category.icon)} size="sm" />
+        {category.name}
+      </button>
+    </form>:<p class="rounded-lg px-2 py-1 text-sm">{category.name}</p>}
+  </div>
+  return c.html(<turbo-frame id={frame}><div class="flex flex-col gap-2 p-2" data-controller="list-filter">
+    <input type="search" placeholder="Search categories" aria-label="Search categories" autocomplete="off"
+      data-list-filter-target="input" data-action="input->list-filter#filter" class="form-field__input" />
     <div data-list-filter-target="list" class="max-h-64 space-y-1 overflow-y-auto">
-      {roots.flatMap((root)=>[<div class="space-y-1" data-filter-name={root.name}>
-        {choose(root)}{categories.filter((category)=>category.parent_id===root.id).map((category)=>choose(category))}
-      </div>])}
-      {!categories.length && <div class="space-y-3 p-4 text-center text-sm text-secondary"><p>No categories yet.</p>
-        <PostButton action="/categories/bootstrap">Add default categories</PostButton></div>}
+      <div class="hidden p-2 text-sm text-secondary" data-list-filter-target="emptyMessage">No matching categories</div>
+      {roots.map((root)=><div class="space-y-1">{choose(root)}{categories.filter((category)=>category.parent_id===root.id).map(choose)}</div>)}
+      {!categories.length&&<div class="space-y-3 p-4 text-center text-sm text-secondary"><p>No categories yet.</p>
+        <form method="post" action="/categories/bootstrap" data-turbo-frame="_top"><Buttonish type="submit" variant="outline">Add default categories</Buttonish></form>
+      </div>}
     </div>
-    {transaction && <div class="space-y-1 border-t border-secondary pt-2">
-      {transaction.category_id && <form method="post" action={`/transactions/${transaction.id}/category`} data-turbo-frame="_top">
-        <input type="hidden" name="entry[entryable_attributes][id]" value={transaction.id} />
+    {entry&&<div class="space-y-1 border-t border-secondary pt-2">
+      {entry.category_id&&<form method="post" action={action} data-turbo-frame="_top">
+        <input type="hidden" name="_method" value="patch" />
+        <input type="hidden" name="entry[entryable_attributes][id]" value={entry.transaction_id??entry.id} />
         <input type="hidden" name="entry[entryable_attributes][category_id]" value="" />
         <button class="flex w-full gap-2 rounded-lg px-2 py-1 text-left text-sm text-secondary hover:bg-surface-hover">− Clear category</button>
       </form>}
-      <Buttonish href={`/categories/new?transaction_id=${transaction.id}`} frame="modal" variant="outline">New category</Buttonish>
-      <Buttonish href={`/transactions/${transaction.id}/transfer_match/new`} frame="drawer" variant="outline">Match transfer/payment</Buttonish>
-      <form method="post" action={`/transactions/${transaction.id}/category`} data-turbo-frame="_top" class="flex items-center gap-2 px-2 py-1 text-sm">
-        <input type="hidden" name="entry[entryable_attributes][id]" value={transaction.id} />
-        <input type="hidden" name="entry[excluded]" value={String(Number(!transaction.excluded))} />
-        <button class="text-left">Mark as {transaction.excluded?'regular':'one-time'} transaction</button>
+      <Buttonish href={`/categories/new?transaction_id=${entry.id}`} frame="modal" variant="outline">New category</Buttonish>
+      {!isTransferTransaction(entry)&&<Buttonish href={`/transactions/${entry.id}/transfer_match/new`} frame="modal" variant="outline">Match transfer/payment</Buttonish>}
+      <form method="post" action={action} data-turbo-frame="_top" class="flex items-center gap-2 px-2 py-1 text-sm">
+        <input type="hidden" name="_method" value="patch" />
+        <input type="hidden" name="entry[entryable_attributes][id]" value={entry.transaction_id??entry.id} />
+        <input type="hidden" name="entry[excluded]" value={String(Number(!entry.excluded))} />
+        <button type="submit" class="text-left">{entry.excluded?'Include':'Exclude'} from reports</button>
       </form>
     </div>}
   </div></turbo-frame>)
@@ -82,6 +99,50 @@ function CategoryIndexRow({ category, path, subcategory = false, hasSubcategorie
     </div>
     <Menu label={`Actions for ${category.name}`} items={categoryMenuItems(category, path)} />
   </div>
+}
+
+categoryRoutes.post('/categories/bootstrap',async(c)=>{
+  const defaults=[
+    ['Income','#e99537','circle-dollar-sign','income'],['Loan Payments','#6471eb','credit-card','expense'],['Fees','#6471eb','credit-card','expense'],
+    ['Entertainment','#df4e92','drama','expense'],['Food & Drink','#eb5429','utensils','expense'],['Shopping','#e99537','shopping-cart','expense'],
+    ['Home Improvement','#6471eb','house','expense'],['Healthcare','#4da568','pill','expense'],['Personal Care','#4da568','pill','expense'],
+    ['Services','#4da568','briefcase','expense'],['Gifts & Donations','#61c9ea','hand-helping','expense'],['Transportation','#df4e92','bus','expense'],
+    ['Travel','#df4e92','plane','expense'],['Rent & Utilities','#db5a54','lightbulb','expense'],
+  ] as const
+  const now=new Date().toISOString()
+  await c.env.DB.batch([...defaults.map(([name,color,icon,classification])=>sql(c.env.DB,
+    `INSERT INTO categories(id,name,classification,color,icon,created_at,updated_at,family_id)
+      SELECT ?,?,?,?,?,?,?,f.family_id FROM family_preferences f WHERE f.id=1
+      AND NOT EXISTS(SELECT 1 FROM categories WHERE family_id=f.family_id AND name=?) ON CONFLICT DO NOTHING`,
+    crypto.randomUUID(),name,classification,color,icon,now,now,name)),touchLedger(c.env.DB)])
+  return redirect(c,backPath(c,'/categories'),'Default categories added')
+})
+
+async function categoryValidation(c:AppContext,fields:Record<string,string|string[]>,message:string,id?:string,transactionId?:string) {
+  const scope = 'family_id=(SELECT family_id FROM family_preferences WHERE id=1)'
+  const [stored,parents,child] = await Promise.all([
+    id?first<Category>(c.env.DB,`SELECT * FROM categories WHERE id=? AND ${scope}`,id):null,
+    rows<Category>(c.env.DB,`SELECT * FROM categories WHERE ${scope} AND parent_id IS NULL ORDER BY name`),
+    id?first(c.env.DB,`SELECT 1 FROM categories WHERE parent_id=? AND ${scope} LIMIT 1`,id):null,
+  ])
+  const value = (key:string)=>{
+    const field = fields[`category[${key}]`]??fields[key]
+    return Array.isArray(field)?field.at(-1):field
+  }
+  const color = value('color')
+  const category:Category = {id:id??'',name:value('name')??stored?.name??'',
+    classification:value('classification')==='income'?'income':'expense',parent_id:value('parent_id')||null,
+    icon:value('lucide_icon')??value('icon')??stored?.icon??'shapes',
+    color:color&&/^#[0-9a-f]{6}$/i.test(color)?color:stored?.color??'#6172f3'}
+  const title = stored?'Edit '+stored.name:'New category'
+  const action = id?'/categories/'+id:'/categories'+(transactionId?'?transaction_id='+encodeURIComponent(transactionId):'')
+  return render(c,title,<Dialog title={title}>
+    <form method="post" action={action} class="grid gap-3">
+      <Notice error message={message} />
+      <CategoryFields category={category} parents={parents} hasChildren={Boolean(child)} />
+      <Buttonish type="submit">{id?'Save changes':'Save'}</Buttonish>
+    </form>
+  </Dialog>,422,{frame:'modal'})
 }
 
 for (const resource of catalog) {
@@ -192,23 +253,52 @@ for (const resource of catalog) {
   })
   categoryRoutes.post(resource.path, async (c) => {
     const data=await form(c)
-    const id=await saveLabel(c.env.DB, resource.table, data)
     const transactionId=typeof data.transaction_id==='string'?data.transaction_id:c.req.query('transaction_id')
-    if(resource.table==='categories' && transactionId) {
-      const entry=await first<{id:string;kind:string}>(c.env.DB,'SELECT id,kind FROM entries WHERE id=?',transactionId)
-      if(!entry || entry.kind!=='transaction') throw new InputError('Transaction not found.',404)
+    const entry=resource.table==='categories'&&transactionId?await transactionDetail(c.env.DB,transactionId):undefined
+    if(entry&&!transactionCategoryEditable(entry)) throw new InputError('Transaction not found.',404)
+    let id:string
+    try {
+      id = await saveLabel(c.env.DB,resource.table,data)
+    } catch (error) {
+      if (!(error instanceof InputError) || error.status!==422 || c.req.header('Accept')?.includes('application/json')) throw error
+      if (resource.table==='categories') return categoryValidation(c,data,error.message,undefined,transactionId)
+      if (resource.table==='tags') return redirectAlert(c,resource.path,'Error creating tag: '+error.message)
+      throw error
+    }
+    if(entry) {
       await c.env.DB.batch([
         sql(c.env.DB,'UPDATE entries SET category_id=?,category_locked=1,updated_at=? WHERE id=?',id,new Date().toISOString(),entry.id),
         touchLedger(c.env.DB),
       ])
-      return redirect(c,'/transactions/'+entry.id)
+    }
+    if (resource.table==='categories') {
+      const destination = backPath(c,entry?'/transactions/'+entry.id:resource.path)
+      if (c.req.header('Accept')?.includes('text/vnd.turbo-stream.html')) {
+        return c.html(<turbo-stream action="redirect" target={destination}><template></template></turbo-stream>,200,
+          {'Content-Type':'text/vnd.turbo-stream.html; charset=UTF-8',Vary:'Accept'})
+      }
+      return redirect(c,destination)
     }
     return redirect(c, resource.path)
   })
   categoryRoutes.on(['PUT','PATCH','POST'], resource.path + '/:id', async (c) => {
-    await saveLabel(c.env.DB, resource.table, await form(c), c.req.param('id'))
+    const data = await form(c)
+    const id = c.req.param('id')
+    try {
+      await saveLabel(c.env.DB,resource.table,data,id)
+    } catch (error) {
+      if (resource.table==='categories' && error instanceof InputError && error.status===422 &&
+        !c.req.header('Accept')?.includes('application/json')) return categoryValidation(c,data,error.message,id)
+      throw error
+    }
     return redirect(c, resource.path)
   })
+  if (resource.table==='categories' || resource.table==='tags') {
+    categoryRoutes.delete(`${resource.path}/destroy_all`,async(c)=>{
+      await c.env.DB.batch([sql(c.env.DB,`DELETE FROM ${resource.table} WHERE family_id=(SELECT family_id FROM family_preferences WHERE id=1)`),touchLedger(c.env.DB)])
+      return redirect(c,resource.path,`All ${resource.table} deleted`)
+    })
+  }
   categoryRoutes.delete(resource.path+'/:id',async(c)=>{
     const familyScope=resource.table==='merchants'
       ? "family_id=(SELECT family_id FROM family_preferences WHERE id=1) AND type='FamilyMerchant'"
@@ -258,28 +348,10 @@ for (const resource of [{path:'/categories',table:'categories' as const},{path:'
     }
     return redirect(c,resource.path,`${nounLabel(resource.table)} deleted`)
   })
-  categoryRoutes.delete(`${resource.path}/destroy_all`,async(c)=>{
-    await c.env.DB.batch([sql(c.env.DB,`DELETE FROM ${resource.table} WHERE family_id=(SELECT family_id FROM family_preferences WHERE id=1)`),touchLedger(c.env.DB)])
-    return redirect(c,resource.path,`All ${resource.table} deleted`)
-  })
+
 }
 
 function nounLabel(table:'categories'|'tags') { return table==='categories'?'Category':'Tag' }
-
-categoryRoutes.post('/categories/bootstrap',async(c)=>{
-  const defaults=[
-    ['Income','#e99537','circle-dollar-sign','income'],['Loan Payments','#6471eb','credit-card','expense'],['Fees','#6471eb','credit-card','expense'],
-    ['Entertainment','#df4e92','drama','expense'],['Food & Drink','#eb5429','utensils','expense'],['Shopping','#e99537','shopping-cart','expense'],
-    ['Home Improvement','#6471eb','house','expense'],['Healthcare','#4da568','pill','expense'],['Personal Care','#4da568','pill','expense'],
-    ['Services','#4da568','briefcase','expense'],['Gifts & Donations','#61c9ea','hand-helping','expense'],['Transportation','#df4e92','bus','expense'],
-    ['Travel','#df4e92','plane','expense'],['Rent & Utilities','#db5a54','lightbulb','expense'],
-  ] as const
-  const now=new Date().toISOString()
-  await c.env.DB.batch([...defaults.map(([name,color,icon,classification])=>sql(c.env.DB,
-    'INSERT INTO categories(id,name,classification,color,icon,created_at,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(name,classification) DO NOTHING',
-    crypto.randomUUID(),name,classification,color,icon,now,now)),touchLedger(c.env.DB)])
-  return redirect(c,'/categories','Default categories added')
-})
 
 function LabelFields({ resource, item, parents, hasChildren = false }: {
   resource: 'categories' | 'tags' | 'merchants'; item?: Tag | Category | Merchant; parents: (Tag | Category | Merchant)[]; hasChildren?: boolean

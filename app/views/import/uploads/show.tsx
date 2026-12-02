@@ -3,6 +3,7 @@ import { Tabs } from '../../../components/DS/tabs'
 import type { ImportRow } from '../../../jobs/application_job'
 import type { Account } from '../../../models/ledger'
 import { mappingFields } from '../../../models/import/mapping'
+import { importEditable } from '../../../models/import/lifecycle'
 import { Field, Notice, Select } from '../../layouts/application'
 import { importNavigation } from '../../imports/_nav'
 
@@ -10,7 +11,7 @@ export function UploadImport({ record, accounts, tab, separator, error, pasted }
   record:ImportRow; accounts:Pick<Account,'id'|'name'>[]; tab:string; separator:string; error?:string; pasted?:string
 }) {
   const action = `/imports/${record.id}/upload`
-  const frozen = record.status !== 'draft'
+  const frozen = !importEditable(record)
   const mode = tab === 'csv-paste' ? 'csv-paste' : 'csv-upload'
   const upload = (paste:boolean) => <form method="post" action={action} enctype="multipart/form-data" data-turbo="false"
     data-controller="csv-upload" data-action="submit->csv-upload#upload" data-import-id={record.id} class="space-y-3">

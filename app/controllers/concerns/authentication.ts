@@ -43,21 +43,29 @@ export const sameOrigin: MiddlewareHandler<Environment> = async (c, next) => {
 export const signedIn: MiddlewareHandler<Environment> = async (c, next) => {
   const value = getCookie(c, cookieName)
   const sessionDigest = value ? await digest(value) : ''
-  const user = value && await first<User & { sidebar_tab: string|null; ledger_revision:number }>(c.env.DB,`SELECT u.id,u.email,u.name,u.first_name,u.last_name,u.role,u.active,u.otp_secret,u.otp_required,u.theme,u.show_sidebar,u.default_period,
-    u.onboarded_at,u.goals,u.rule_prompts_disabled,u.rule_prompt_dismissed_at,json_extract(s.settings,'$.account_sidebar_tab') AS sidebar_tab,l.revision AS ledger_revision
+  const user = value && await first<User & { sidebar_tab: string|null; previous_path:string|null; ledger_revision:number }>(c.env.DB,`SELECT u.id,u.email,u.name,u.first_name,u.last_name,u.role,u.active,u.otp_secret,u.otp_required,u.theme,u.show_sidebar,u.default_period,
+    u.onboarded_at,u.goals,u.set_onboarding_preferences_at,u.set_onboarding_goals_at,u.rule_prompts_disabled,u.rule_prompt_dismissed_at,
+    COALESCE(json_extract(s.settings,'$.tab_preferences.account_sidebar_tab'),json_extract(s.settings,'$.account_sidebar_tab')) AS sidebar_tab,
+    json_extract(s.settings,'$.return_to') AS previous_path,l.revision AS ledger_revision,f.locale AS family_locale
     FROM sessions s JOIN users u ON u.id=s.user_id JOIN family_preferences f ON f.id=1 AND f.family_id=u.family_id
     CROSS JOIN ledger_revision l WHERE l.id=1 AND s.digest=? AND s.expires_at>? AND u.active=1`,sessionDigest,now())
   if (!user) {
     const url = new URL(c.req.url)
     const next = url.pathname === '/oauth/authorize' && c.req.method === 'GET' ? '?next=' + encodeURIComponent(url.pathname + url.search) : ''
-    return c.redirect('/sessions/new' + next, 303)
+    return c.redirect('/sessions/new' + next, url.pathname==='/oauth/authorize/native'?302:303)
   }
   c.set('user', user)
   c.set('sessionDigest', sessionDigest)
   c.set('ledgerRevision',user.ledger_revision)
-  c.set('sidebarTab', user.sidebar_tab ?? 'asset')
+  c.set('sidebarTab', user.sidebar_tab && ['asset','liability','all'].includes(user.sidebar_tab) ? user.sidebar_tab : 'asset')
   c.header('Cache-Control', 'no-store')
-  if (!user.onboarded_at && !c.req.path.startsWith('/onboarding')) return c.redirect('/onboarding',303)
+  if (!user.onboarded_at && !/^\/(?:onboarding|settings|users|oauth)(?:\/|$)/.test(c.req.path)) return c.redirect('/onboarding',303)
+  if (user.previous_path) {
+    const url = new URL(c.req.url)
+    if (c.req.method==='GET' && url.pathname+url.search===user.previous_path)
+      await sql(c.env.DB,"UPDATE sessions SET settings=json_remove(settings,'$.return_to') WHERE digest=? AND json_extract(settings,'$.return_to')=?",sessionDigest,user.previous_path).run()
+    else c.set('previousPath',user.previous_path)
+  }
   return next()
 }
 
@@ -76,10 +84,10 @@ export const apiAuth: MiddlewareHandler<Environment> = async (c, next) => {
     ? 'Access token is invalid, expired, or missing required scope' : 'Access token or API key is invalid, expired, or missing'
   if (!value || value.length > 256) return c.json({error:'unauthorized',message:authenticationError},401)
 
-  type Credential = User & { family_id:string;scope: Scope; key_name?: string; key_created_at?: string; last_used_at?: string | null }
+  type Credential = User & { family_id:string;scope: Scope; client_credentials?:number;key_name?: string; key_created_at?: string; last_used_at?: string | null }
   const hashed = await digest(value)
   const result = bearer
-    ? await first<Credential>(db, `SELECT u.id, u.email, u.name, u.role, u.active, u.otp_secret,u.otp_required, u.theme, u.show_sidebar, u.default_period,u.onboarded_at,u.goals,u.rule_prompts_disabled,u.rule_prompt_dismissed_at,u.family_id,t.scope FROM oauth_tokens t
+    ? await first<Credential>(db, `SELECT u.id, u.email, u.name, u.role, u.active, u.otp_secret,u.otp_required, u.theme, u.show_sidebar, u.default_period,u.onboarded_at,u.goals,u.rule_prompts_disabled,u.rule_prompt_dismissed_at,u.family_id,t.scope,t.client_credentials FROM oauth_tokens t
       JOIN users u ON u.id=t.user_id JOIN family_preferences f ON f.id=1 AND f.family_id=u.family_id
       WHERE t.access_hash=? AND t.expires_at>? AND u.active=1`,hashed,now())
     : await first<Credential>(db, `SELECT u.id, u.email, u.name, u.role, u.active, u.otp_secret,u.otp_required, u.theme, u.show_sidebar, u.default_period,u.onboarded_at,u.goals,u.rule_prompts_disabled,u.rule_prompt_dismissed_at,u.family_id,k.scope,
@@ -87,6 +95,7 @@ export const apiAuth: MiddlewareHandler<Environment> = async (c, next) => {
       JOIN users u ON u.id=k.user_id JOIN family_preferences f ON f.id=1 AND f.family_id=u.family_id
       WHERE k.digest=? AND k.revoked_at IS NULL AND u.active=1`,hashed)
   if (!result) return c.json({error:'unauthorized',message:authenticationError},401)
+  if (result.client_credentials) return c.json({error:'unauthorized',message:'Access token is invalid - missing resource owner'},401)
 
   c.set('user', result)
   c.set('apiScope', result.scope)
@@ -113,18 +122,20 @@ export const apiKeyAuth: MiddlewareHandler<Environment> = async (c, next) => {
   if (!value || value.length > 256 || !/^[\w.-]+$/.test(value))
     return c.json({ error: 'unauthorized', message: 'A valid API key is required' }, 401)
 
-  type Credential = User & { scope: Scope; key_name: string; key_created_at: string; last_used_at: string | null }
+  type Credential = User & { family_id:string;scope: Scope; key_name: string; key_created_at: string; last_used_at: string | null }
   const hashed = await digest(value)
   const result = await first<Credential>(c.env.DB, `SELECT u.id, u.email, u.name, u.role, u.active, u.otp_secret,u.otp_required, u.theme, u.show_sidebar, u.default_period,
-    u.onboarded_at,u.goals,u.rule_prompts_disabled,u.rule_prompt_dismissed_at,k.scope,
+    u.onboarded_at,u.goals,u.rule_prompts_disabled,u.rule_prompt_dismissed_at,u.family_id,k.scope,
     k.name AS key_name, k.created_at AS key_created_at, k.last_used_at
-    FROM api_keys k JOIN users u ON u.id = k.user_id WHERE k.digest = ? AND k.revoked_at IS NULL AND u.active=1`, hashed)
+    FROM api_keys k JOIN users u ON u.id=k.user_id JOIN family_preferences f ON f.id=1 AND f.family_id=u.family_id
+    WHERE k.digest = ? AND k.revoked_at IS NULL AND u.active=1`, hashed)
   if (!result) return c.json({ error: 'unauthorized', message: 'A valid API key is required' }, 401)
 
   const lastUsedAt = new Date().toISOString()
   await sql(c.env.DB, 'UPDATE api_keys SET last_used_at = ? WHERE digest = ? AND revoked_at IS NULL', lastUsedAt, hashed).run()
   c.set('user', result)
   c.set('apiScope', result.scope)
+  c.set('apiFamilyId',result.family_id)
   c.set('apiKey', { name: result.key_name, created_at: result.key_created_at, last_used_at: lastUsedAt })
   c.header('Cache-Control', 'no-store')
   return next()
@@ -205,7 +216,7 @@ async function verifyMfa(db: D1Database, user: UserRow, code: unknown) {
 export async function authenticatePassword(env: Bindings, email: string, password: unknown) {
   if (typeof password !== 'string' || new TextEncoder().encode(password).length > 256) return null
   const user = await first<UserRow>(env.DB, `SELECT id, email, name, role, active, password_hash, otp_secret, otp_required, otp_last_counter, theme, show_sidebar, default_period,onboarded_at,goals,rule_prompts_disabled,rule_prompt_dismissed_at
-    FROM users WHERE email = ? AND active=1`, email)
+    FROM users WHERE email=? AND active=1 AND family_id=(SELECT family_id FROM family_preferences WHERE id=1)`, email)
   const verified = await env.COMPUTE.getByName('passwords').verify(password, user?.password_hash ?? '')
   return verified ? user : null
 }
@@ -290,7 +301,7 @@ export async function signOut(c: Ctx) {
   deleteCookie(c, cookieName, { path: '/', httpOnly: true, secure: secureCookie(c), sameSite: 'Lax' })
 }
 
-export async function createMember(env: Bindings, data: Record<string, unknown>) {
+export async function createMember(env: Bindings, ownerId:string, data: Record<string, unknown>) {
   const email = emailAddress(data.email)
   const name = required(data.name, 'Name', 120)
   const [firstName,...lastNameParts]=name.split(/\s+/)
@@ -298,8 +309,10 @@ export async function createMember(env: Bindings, data: Record<string, unknown>)
   if (await first(env.DB, 'SELECT id FROM users WHERE email = ?', email)) throw new InputError('An account already uses this email.', 409)
   const password = validNewPassword(data.password)
   const hash = await env.COMPUTE.getByName('passwords').hash(password)
-  await sql(env.DB, `INSERT INTO users(id,email,name,first_name,last_name,password_hash) VALUES (?,?,?,?,?,?)`,
-    crypto.randomUUID(),email,name,firstName,lastName,hash).run()
+  const saved = await sql(env.DB, `INSERT INTO users(id,email,name,first_name,last_name,password_hash,family_id)
+    SELECT ?,?,?,?,?,?,u.family_id FROM users u JOIN family_preferences f ON f.id=1 AND f.family_id=u.family_id
+    WHERE u.id=? AND u.active=1 AND u.role='owner'`,crypto.randomUUID(),email,name,firstName,lastName,hash,ownerId).run()
+  if (!saved.meta.changes) throw new InputError('Only the owner can perform this action.',403)
 }
 
 function validNewPassword(input: unknown) {
@@ -317,7 +330,8 @@ export async function changePassword(env: Bindings, user: User, data: Record<str
 }
 
 export async function resetMember(env: Bindings, id: string, password: unknown) {
-  if (!await first(env.DB, "SELECT id FROM users WHERE id = ? AND role = 'member' AND active=1", id))
+  if (!await first(env.DB, `SELECT id FROM users WHERE id=? AND role='member' AND active=1
+    AND family_id=(SELECT family_id FROM family_preferences WHERE id=1)`, id))
     throw new InputError('Member not found.', 404)
   const next = await env.COMPUTE.getByName('passwords').hash(validNewPassword(password))
   const db = env.DB
@@ -330,36 +344,22 @@ export async function resetMember(env: Bindings, id: string, password: unknown) 
   ])
 }
 
-export async function deactivateMember(env:Bindings,id:string) {
-  const member=await first<{id:string;email:string;role:string;active:number}>(env.DB,'SELECT id,email,role,active FROM users WHERE id=?',id)
-  if(!member || member.role!=='member' || !member.active) throw new InputError('Member not found.',404)
-  const [local,domain]=member.email.split('@')
-  const maskedEmail=`${local}-deactivated-${crypto.randomUUID()}@${domain}`
-  const db=env.DB
-  await db.batch([
-    sql(db,'UPDATE users SET active=0,email=? WHERE id=? AND role=\'member\' AND active=1',maskedEmail,id),
-    sql(db,'DELETE FROM sessions WHERE user_id=?',id),
-    sql(db,'DELETE FROM oauth_tokens WHERE user_id=?',id),
-    sql(db,'DELETE FROM oauth_codes WHERE user_id=?',id),
-    sql(db,'DELETE FROM oauth_clients WHERE owner_id=?',id),
-    sql(db,'DELETE FROM mobile_devices WHERE user_id=?',id),
-    sql(db,'DELETE FROM api_keys WHERE user_id=?',id),
-    sql(db,'DELETE FROM recovery_codes WHERE user_id=?',id),
-    sql(db,'DELETE FROM mfa_challenges WHERE user_id=?',id),
-    sql(db,'DELETE FROM avatars WHERE user_id=?',id),
-  ])
-}
-
 export async function createApiKey(env: Bindings, user: User, data: Record<string, unknown>) {
-  const token = randomToken()
+  const name = required(data.name,'API key name',120)
+  const scope = data.scope
+  if (scope!=='read'&&scope!=='read_write') throw new InputError('Select an API key permission level.')
+  const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex')
+  const tokenDigest = await digest(token)
   const sealed=await encryptApiKeyDisplay(env,token)
   const db=env.DB,created=new Date().toISOString()
-  await db.batch([
-    sql(db,'UPDATE api_keys SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL',created,user.id),
-    sql(db,'INSERT INTO api_keys(digest,id,user_id,name,scope,display_ciphertext,display_iv) VALUES (?,?,?,?,?,?,?)',
-      await digest(token),crypto.randomUUID(),user.id,required(data.name,'API key name',120),scopeValue(data.scope),sealed?.ciphertext??null,sealed?.iv??null),
+  const active = `SELECT u.id FROM users u JOIN family_preferences f ON f.id=1 AND f.family_id=u.family_id WHERE u.id=? AND u.active=1`
+  const [,inserted] = await db.batch([
+    sql(db,`UPDATE api_keys SET revoked_at=? WHERE revoked_at IS NULL AND user_id IN (${active})`,created,user.id),
+    sql(db,`INSERT INTO api_keys(digest,id,user_id,name,scope,display_ciphertext,display_iv)
+      SELECT ?,?,u.id,?,?,?,? FROM (${active}) u`,tokenDigest,crypto.randomUUID(),name,scope,sealed?.ciphertext??null,sealed?.iv??null,user.id),
   ])
-  return token
+  if (!inserted.meta.changes) throw new InputError('This account is no longer active.',403)
+  return {token,tokenDigest,sealed:Boolean(sealed)}
 }
 
 export async function encryptApiKeyDisplay(env:Bindings,token:string) {
@@ -390,7 +390,8 @@ export function scopeValue(value: unknown): Scope {
   return value === 'read_write' ? 'read_write' : 'read'
 }
 
-type Client = { id: string; owner_id: string; name: string; secret_hash: string; redirect_uri: string; scope: Scope; confidential:number; client_kind:'user'|'mobile' }
+type Client = { id: string; owner_id: string; name: string; secret_hash: string; redirect_uri: string; scope: Scope; confidential:number;
+  client_kind:'user'|'mobile'; created_at:number|null; updated_at:number|null }
 function redirectUri(value: unknown) {
   const target = required(value, 'Redirect URI', 2000)
   const targets=target.split(/\s+/).filter(Boolean)
@@ -417,8 +418,11 @@ export async function createOAuthClient(env: Bindings, user: User, data: Record<
   const secret = randomToken()
   const id = crypto.randomUUID()
   const confidential=confidentialValue(data.confidential)
-  await sql(env.DB, "INSERT INTO oauth_clients(id,owner_id,name,secret_hash,redirect_uri,scope,client_kind,confidential) VALUES (?,?,?,?,?,?,'user',?)",
-    id, user.id, required(data.name, 'Application name', 120), await digest(secret), redirectUri(data.redirect_uri), scopeValue(data.scope),confidential).run()
+  const created = await sql(env.DB,`INSERT INTO oauth_clients(id,owner_id,name,secret_hash,redirect_uri,scope,client_kind,confidential)
+    SELECT ?,u.id,?,?,?,?,'user',? FROM users u JOIN family_preferences f ON f.id=1 AND f.family_id=u.family_id
+    WHERE u.id=? AND u.active=1 AND u.role='owner'`,id,required(data.name,'Application name',120),await digest(secret),
+    redirectUri(data.redirect_uri),scopeValue(data.scope),confidential,user.id).run()
+  if (!created.meta.changes) throw new InputError('Only the owner can perform this action.',403)
   return { id, secret }
 }
 
@@ -426,7 +430,7 @@ export async function updateOAuthClient(env:Bindings,user:User,id:string,data:Re
   const existing=await first<Client>(env.DB,"SELECT * FROM oauth_clients WHERE id=? AND owner_id=? AND client_kind='user'",id,user.id)
   if(!existing) throw new InputError('OAuth application not found.',404)
   const confidential=confidentialValue(data.confidential,Boolean(existing.confidential))
-  const result=await sql(env.DB,"UPDATE oauth_clients SET name=?,redirect_uri=?,scope=?,confidential=? WHERE id=? AND owner_id=? AND client_kind='user'",
+  const result=await sql(env.DB,"UPDATE oauth_clients SET name=?,redirect_uri=?,scope=?,confidential=?,updated_at=unixepoch() WHERE id=? AND owner_id=? AND client_kind='user'",
     required(data.name,'Application name',120),redirectUri(data.redirect_uri),scopeValue(data.scope),confidential,id,user.id).run()
   if(result.meta.changes!==1) throw new InputError('OAuth application not found.',404)
 }
@@ -435,8 +439,14 @@ export async function oauthApplication(env:Bindings,user:User,id:string) {
   return first<Client>(env.DB,"SELECT * FROM oauth_clients WHERE id=? AND owner_id=? AND client_kind='user'",id,user.id)
 }
 
+function webOAuthClient(db:D1Database,id:string) {
+  return first<Client>(db,`SELECT c.* FROM oauth_clients c JOIN users u ON u.id=c.owner_id
+    JOIN family_preferences f ON f.id=1 AND f.family_id=u.family_id
+    WHERE c.id=? AND c.client_kind='user' AND u.active=1`,id)
+}
+
 export async function authorizeClient(c: Ctx, data: Record<string, string>) {
-  const client = await first<Client>(c.env.DB, "SELECT * FROM oauth_clients WHERE id = ? AND client_kind='user'", data.client_id ?? '')
+  const client = await webOAuthClient(c.env.DB,data.client_id??'')
   const challenge=data.code_challenge ?? ''
   const challengeMethod=data.code_challenge_method || (challenge ? 'plain' : '')
   const requestedScope=data.scope || 'read'
@@ -473,19 +483,26 @@ async function tokenPair(accessLifetime = month) {
 async function rotate(env: Bindings, old: string, clientId: string | null, device: string | null, accessLifetime = month) {
   const pair = await tokenPair(accessLifetime)
   const result = await sql(env.DB, `UPDATE oauth_tokens SET access_hash = ?, refresh_hash = ?, created_at = ?, expires_at = ?
-    WHERE refresh_hash = ? AND client_id IS ? AND device_id IS ?
+    WHERE refresh_hash = ? AND client_id IS ? AND device_id IS ? AND client_credentials=0
       AND EXISTS(SELECT 1 FROM users u WHERE u.id=oauth_tokens.user_id AND u.active=1) RETURNING scope`,
     pair.access, pair.refresh, pair.response.created_at, pair.expires, await digest(old), clientId, device).first<{ scope: Scope }>()
   return result ? { ...pair.response, scope: result.scope } : null
 }
 
-async function rotateMobile(env:Bindings,old:string) {
+async function rotateMobile(env:Bindings,old:string,deviceId:string) {
   const pair=await tokenPair()
-  const result=await sql(env.DB,`UPDATE oauth_tokens SET access_hash=?,refresh_hash=?,created_at=?,expires_at=?
-    WHERE refresh_hash=?
-      AND EXISTS(SELECT 1 FROM users u WHERE u.id=oauth_tokens.user_id AND u.active=1) RETURNING user_id`,
-    pair.access,pair.refresh,pair.response.created_at,pair.expires,await digest(old)).first<{user_id:string}>()
-  return result ? {user_id:result.user_id,response:pair.response} : null
+  const timestamp = new Date().toISOString()
+  const db = env.DB
+  const [rotated] = await db.batch([
+    sql(db,`UPDATE oauth_tokens SET access_hash=?,refresh_hash=?,created_at=?,expires_at=?
+      WHERE refresh_hash=? AND device_id=? AND client_credentials=0
+        AND (client_id IS NULL OR client_id IN (SELECT id FROM oauth_clients WHERE client_kind='mobile'))
+        AND EXISTS(SELECT 1 FROM users u WHERE u.id=oauth_tokens.user_id AND u.active=1) RETURNING access_hash`,
+    pair.access,pair.refresh,pair.response.created_at,pair.expires,await digest(old),deviceId),
+    sql(db,`UPDATE mobile_devices SET last_seen_at=?,updated_at=? WHERE device_id=?
+      AND user_id=(SELECT user_id FROM oauth_tokens WHERE access_hash=?)`,timestamp,timestamp,deviceId,pair.access),
+  ])
+  return rotated.results.length===1?pair.response:null
 }
 
 type MobileDeviceInfo = {device_id:string;device_name:string;device_type:'ios'|'android';os_version:string;app_version:string}
@@ -511,18 +528,31 @@ function mobileDeviceId(input:unknown) {
   return deviceId.trim()
 }
 
-async function saveMobileDevice(db:D1Database,userId:string,device:MobileDeviceInfo) {
-  const existing=await first<{oauth_client_id:string|null}>(db,'SELECT oauth_client_id FROM mobile_devices WHERE user_id=? AND device_id=?',userId,device.device_id)
-  const clientId=existing?.oauth_client_id??crypto.randomUUID()
-  if(!existing?.oauth_client_id) await sql(db,`INSERT INTO oauth_clients(id,owner_id,name,secret_hash,redirect_uri,scope,client_kind)
-    VALUES (?,?,?,?,?,'read_write','mobile')`,clientId,userId,'Mobile App - '+device.device_id,await digest(randomToken()),'maybe://oauth/callback').run()
-  const now=new Date().toISOString()
-  await sql(db,`INSERT INTO mobile_devices(id,user_id,device_id,device_name,device_type,os_version,app_version,last_seen_at,created_at,updated_at,oauth_client_id)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,device_id) DO UPDATE SET device_name=excluded.device_name,
-      device_type=excluded.device_type,os_version=excluded.os_version,app_version=excluded.app_version,
-      last_seen_at=excluded.last_seen_at,updated_at=excluded.updated_at,oauth_client_id=excluded.oauth_client_id`,
-    crypto.randomUUID(),userId,device.device_id,device.device_name,device.device_type,device.os_version,device.app_version,now,now,now,clientId).run()
-  return clientId
+async function issueMobileTokens(db:D1Database,user:UserRow,device:MobileDeviceInfo) {
+  const timestamp = new Date().toISOString()
+  const clientId = crypto.randomUUID()
+  const pair = await tokenPair()
+  const actor = 'SELECT id FROM users WHERE id=? AND password_hash=? AND active=1'
+  const actorBindings = [user.id,user.password_hash] as const
+  const savedClient = 'SELECT oauth_client_id FROM mobile_devices WHERE user_id=? AND device_id=?'
+  const deviceBindings = [user.id,device.device_id] as const
+  const [,,,issued] = await db.batch([
+    sql(db,`INSERT INTO oauth_clients(id,owner_id,name,secret_hash,redirect_uri,scope,client_kind,confidential)
+      SELECT ?,u.id,?,?,'maybe://oauth/callback','read_write','mobile',0 FROM (${actor}) u WHERE (${savedClient}) IS NULL`,
+      clientId,'Mobile App - '+device.device_id,await digest(randomToken()),...actorBindings,...deviceBindings),
+    sql(db,`INSERT INTO mobile_devices(id,user_id,device_id,device_name,device_type,os_version,app_version,last_seen_at,created_at,updated_at,oauth_client_id)
+      SELECT ?,u.id,?,?,?,?,?,?,?,?,COALESCE((${savedClient}),?) FROM (${actor}) u WHERE 1=1
+      ON CONFLICT(user_id,device_id) DO UPDATE SET device_name=excluded.device_name,device_type=excluded.device_type,
+        os_version=excluded.os_version,app_version=excluded.app_version,last_seen_at=excluded.last_seen_at,
+        updated_at=excluded.updated_at,oauth_client_id=excluded.oauth_client_id`,
+      crypto.randomUUID(),device.device_id,device.device_name,device.device_type,device.os_version,device.app_version,
+      timestamp,timestamp,timestamp,...deviceBindings,clientId,...actorBindings),
+    sql(db,`DELETE FROM oauth_tokens WHERE user_id=? AND device_id=? AND EXISTS(${actor})`,...deviceBindings,...actorBindings),
+    sql(db,`INSERT INTO oauth_tokens(access_hash,refresh_hash,user_id,client_id,device_id,scope,created_at,expires_at,refresh_expires_at)
+      SELECT ?,?,u.id,d.oauth_client_id,d.device_id,'read_write',?,?,NULL FROM mobile_devices d JOIN (${actor}) u ON u.id=d.user_id
+      WHERE d.device_id=? AND d.oauth_client_id IS NOT NULL`,pair.access,pair.refresh,pair.response.created_at,pair.expires,...actorBindings,device.device_id),
+  ])
+  return issued.meta.changes===1?pair.response:null
 }
 
 auth.post('/api/v1/auth/login', async (c) => {
@@ -536,19 +566,12 @@ auth.post('/api/v1/auth/login', async (c) => {
     throw error
   }
   const device = mobileDeviceInfo(data.device)
-  const clientId=await saveMobileDevice(c.env.DB,user.id,device)
-  const pair = await tokenPair()
-  const [, issued] = await c.env.DB.batch([
-    sql(c.env.DB, `DELETE FROM oauth_tokens WHERE user_id = ? AND device_id = ? AND (client_id IS NULL OR client_id=?)
-      AND EXISTS(SELECT id FROM users WHERE id = ? AND password_hash = ? AND active=1)`, user.id, device.device_id,clientId,user.id, user.password_hash),
-    sql(c.env.DB, 'INSERT INTO oauth_tokens SELECT ?,?,id,?,?,?,?,?,NULL FROM users WHERE id=? AND password_hash=? AND active=1',
-      pair.access, pair.refresh, clientId,device.device_id, 'read_write', pair.response.created_at, pair.expires, user.id, user.password_hash),
-  ])
-  if (issued.meta.changes !== 1) return c.json({ error: 'Invalid email or password' }, 401)
+  const issued = await issueMobileTokens(c.env.DB,user,device)
+  if (!issued) return c.json({ error: 'Invalid email or password' }, 401)
   c.header('Cache-Control', 'no-store')
   const first_name=user.first_name??null
   const last_name=user.last_name??null
-  return c.json({ ...pair.response, user: { id: user.id, email: user.email, first_name, last_name } })
+  return c.json({ ...issued, user: { id: user.id, email: user.email, first_name, last_name } })
 })
 
 auth.post('/api/v1/auth/refresh', async (c) => {
@@ -558,17 +581,12 @@ auth.post('/api/v1/auth/refresh', async (c) => {
   const token = data.refresh_token.trim()
   if (token.length > 256) return c.json({ error: 'Invalid refresh token' }, 401)
   const deviceId=mobileDeviceId(data.device)
-  const result=await rotateMobile(c.env,token)
-  if(result) {
-    const timestamp=new Date().toISOString()
-    await sql(c.env.DB,'UPDATE mobile_devices SET last_seen_at=?,updated_at=? WHERE user_id=? AND device_id=?',
-      timestamp,timestamp,result.user_id,deviceId).run()
-  }
+  const result=await rotateMobile(c.env,token,deviceId)
   c.header('Cache-Control', 'no-store')
-  return result ? c.json(result.response) : c.json({ error: 'Invalid refresh token' }, 401)
+  return result ? c.json(result) : c.json({ error: 'Invalid refresh token' }, 401)
 })
 
-async function clientCredentials(c: Ctx, body: Record<string, unknown>) {
+export async function clientCredentials(c:Ctx,body:Record<string,unknown>,{allowPublicBasic=false}={}) {
   let clientId = String(body.client_id ?? '')
   let clientSecret = String(body.client_secret ?? '')
   const basic = /^Basic (\S+)$/i.exec(c.req.header('authorization') ?? '')
@@ -577,9 +595,9 @@ async function clientCredentials(c: Ctx, body: Record<string, unknown>) {
     clientId = credentials[0]
     clientSecret = credentials[1] ?? ''
   }
-  const client=await first<Client>(c.env.DB,"SELECT * FROM oauth_clients WHERE id=? AND client_kind='user'",clientId)
+  const client=await webOAuthClient(c.env.DB,clientId)
   if(!client) return null
-  if(!client.confidential&&(basic||clientSecret.length>0)) return null
+  if(!client.confidential&&((basic&&!allowPublicBasic)||clientSecret.length>0)) return null
   if(client.confidential&&await digest(clientSecret)!==client.secret_hash) return null
   return client
 }
@@ -602,9 +620,12 @@ auth.post('/oauth/token', async (c) => {
     const scope = rawScope as Scope
     if (scope === 'read_write' && client.scope !== 'read_write') return c.json({ error: 'invalid_scope' }, 400)
     const pair = await tokenPair(oauthTokenLifetime)
-    await sql(c.env.DB, 'INSERT INTO oauth_tokens VALUES (?,?,?,?,NULL,?,?,?,?)',
-      pair.access, pair.refresh, client.owner_id, client.id, scope, pair.response.created_at, pair.expires, pair.expires).run()
-    return c.json({ access_token: pair.response.access_token, token_type: 'Bearer', expires_in: pair.response.expires_in, scope })
+    const created = await sql(c.env.DB,`INSERT INTO oauth_tokens (access_hash,refresh_hash,user_id,client_id,device_id,scope,created_at,expires_at,refresh_expires_at,client_credentials)
+      SELECT ?,?,c.owner_id,c.id,NULL,?,?,?,?,1 FROM oauth_clients c JOIN users u ON u.id=c.owner_id
+      WHERE c.id=? AND c.confidential=1 AND c.secret_hash=? AND u.active=1`,pair.access,pair.refresh,scope,pair.response.created_at,
+      pair.expires,pair.expires,client.id,client.secret_hash).run()
+    if (!created.meta.changes) return c.json({error:'invalid_client'},401)
+    return c.json({access_token:pair.response.access_token,token_type:'Bearer',expires_in:pair.response.expires_in,scope,created_at:pair.response.created_at})
   }
   if (body.grant_type !== 'authorization_code') return c.json({ error: 'unsupported_grant_type' }, 400)
   if (typeof body.code !== 'string' || typeof body.redirect_uri!=='string' ||
@@ -623,7 +644,7 @@ auth.post('/oauth/token', async (c) => {
   }
   const pair = await tokenPair(oauthTokenLifetime)
   const [inserted] = await db.batch([
-    sql(db, `INSERT INTO oauth_tokens
+    sql(db, `INSERT INTO oauth_tokens(access_hash,refresh_hash,user_id,client_id,device_id,scope,created_at,expires_at,refresh_expires_at)
       SELECT ?, ?, oauth_codes.user_id, oauth_codes.client_id, NULL, oauth_codes.scope, ?, ?, NULL FROM oauth_codes
       JOIN users u ON u.id=oauth_codes.user_id AND u.active=1
       WHERE oauth_codes.digest = ? AND oauth_codes.client_id = ? AND oauth_codes.expires_at > ?
@@ -645,6 +666,24 @@ auth.post('/oauth/revoke', async (c) => {
     await sql(c.env.DB, 'DELETE FROM oauth_tokens WHERE client_id = ? AND (access_hash = ? OR refresh_hash = ?)', client.id, token, token).run()
   }
   return c.body(null, 200)
+})
+
+auth.get('/oauth/token/info',async(c)=>{
+  const tokenValue = /^Bearer ([\w.-]+)$/i.exec(c.req.header('Authorization')??'')?.[1]??
+    c.req.query('access_token')??c.req.query('bearer_token')
+  const time = now()
+  const token = tokenValue&&tokenValue.length<=256&&await first<{user_id:string;client_id:string|null;scope:Scope;created_at:number;
+    expires_at:number;client_credentials:number}>(c.env.DB,`SELECT t.user_id,t.client_id,t.scope,t.created_at,t.expires_at,t.client_credentials
+    FROM oauth_tokens t JOIN users u ON u.id=t.user_id JOIN family_preferences f ON f.id=1 AND f.family_id=u.family_id
+    WHERE t.access_hash=? AND t.expires_at>? AND u.active=1`,await digest(tokenValue),time)
+  c.header('Cache-Control','no-store, no-cache')
+  if (!token) {
+    const message = 'The access token is invalid'
+    c.header('WWW-Authenticate',`Bearer realm="Doorkeeper", error="invalid_token", error_description="${message}"`)
+    return c.json({error:'invalid_token',error_description:message},401)
+  }
+  return c.json({resource_owner_id:token.client_credentials?null:token.user_id,scope:[token.scope],expires_in:token.expires_at-time,
+    application:{uid:token.client_id},created_at:token.created_at})
 })
 
 export async function securitySettings(env: Bindings, user: User) {

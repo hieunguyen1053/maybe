@@ -1,18 +1,13 @@
 import { formatMoney, Money } from '../../../lib/money'
-import { budgetCategorySpending } from '../../models/budget_category'
-import type { Category } from '../../models/ledger'
-import type { Dashboard } from '../../services/finance_compute'
+import type { IncomeStatementPeriod } from '../../models/income_statement'
 
-export function BudgetActualsSummary({report,categories,currency}:{report:Dashboard;categories:Category[];currency:string}) {
-  const roots = categories.filter(({parent_id})=>!parent_id)
-  const sections = [['Income',report.income,report.earned],['Expenses',report.expenses,report.spent]] as const
+export function BudgetActualsSummary({actuals,currency}:{actuals:IncomeStatementPeriod;currency:string}) {
+  const sections = [['Income',actuals.income],['Expenses',actuals.expenses]] as const
   return <div class="bg-container rounded-xl shadow-border-xs">
-    {sections.map(([title,total,amounts])=>{
-      const sum = new Money(total)
-      const groups = [...roots.map((category)=>({name:category.name,color:category.color,amount:budgetCategorySpending(category,categories,amounts)})),
-        {name:'Uncategorized',color:'#737373',amount:budgetCategorySpending(undefined,categories,amounts)}]
+    {sections.map(([title,{total,categories}])=>{
+      const groups = categories
         .filter(({amount})=>!amount.isZero()).sort((a,b)=>b.amount.cmp(a.amount))
-        .map((group)=>({...group,weight:sum.isZero()?new Money(0):group.amount.div(sum).times(100)}))
+        .map((group)=>({...group,weight:total.isZero()?new Money(0):group.amount.div(total).times(100)}))
       return <section class="p-4 border-b border-secondary last:border-b-0">
         <h3 class="text-sm text-secondary mb-2">{title}</h3>
         <p class="mb-2 text-xl font-medium text-primary">{formatMoney(total,currency)}</p>

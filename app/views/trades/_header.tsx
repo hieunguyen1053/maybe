@@ -2,10 +2,10 @@ import type { Entry } from '../../models/ledger'
 import type { SecurityPrice } from '../../models/security'
 import { moneyTrend } from '../../models/trend'
 import { formatMoney, Money } from '../../../lib/money'
-import { displayLongDate } from '../layouts/application'
+import { displayLongDate } from '../../helpers/languages_helper'
 import { TrendChange } from '../shared/_trend_change'
 
-export function TradeHeader({ entry, ticker, marketPrice }: { entry: Entry; ticker: string; marketPrice: SecurityPrice | null }) {
+export function TradeHeader({ entry, ticker, marketPrice, locale }: { entry: Entry; ticker: string; marketPrice: SecurityPrice | null; locale?:string }) {
   const quantity = new Money(entry.quantity ?? 0)
   const priceCode = entry.trade_currency ?? entry.currency
   const purchase = quantity.gt(0) && entry.price !== null
@@ -16,7 +16,7 @@ export function TradeHeader({ entry, ticker, marketPrice }: { entry: Entry; tick
       <p class="text-secondary text-sm">{new Money(entry.amount).lt(0) ? 'Sell' : 'Buy'}</p>
       <p class="font-medium"><span class="text-2xl">{formatMoney(entry.amount,entry.currency)}</span>{' '}
         <span class="text-lg text-secondary">{entry.currency}</span></p>
-      <p class="text-secondary text-sm">{displayLongDate(entry.date)}</p>
+      <p class="text-secondary text-sm">{displayLongDate(entry.date,locale)}</p>
     </div>
     <details open>
       <summary class="cursor-pointer px-3 py-2 rounded-xl bg-surface text-sm font-medium">Overview</summary>

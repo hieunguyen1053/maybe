@@ -9,6 +9,6 @@ export const bulkDeletionRoutes = new Hono<Environment>()
 bulkDeletionRoutes.post('/transactions/bulk_deletion', async (c) => {
   const data = await form(c)
   if (!Object.keys(data).some((name) => name.startsWith('bulk_delete['))) throw new InputError('Bulk deletion parameters are required.', 400)
-  const count = await bulkTransactions(c.env.DB, { ids:data['bulk_delete[entry_ids][]'], action:'delete' })
+  const count = await bulkTransactions(c.env.DB,{ids:data['bulk_delete[entry_ids][]'],action:'delete'},c.env.JOBS)
   return redirect(c, backPath(c, '/transactions'), `${count} transaction${count === 1 ? '' : 's'} deleted`)
 })

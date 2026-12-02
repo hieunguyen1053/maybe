@@ -9,8 +9,7 @@ import { AccountSidebarTabs } from '../accounts/_account_sidebar_tabs'
 import { UserMenu } from '../users/_user_menu'
 import { NavItem } from './shared/_nav_item'
 import type { AccountBalance } from '../../services/finance_compute'
-
-type RulePrompt = { categoryId:string; categoryName:string }
+import { CategoryRuleCTA, type RulePrompt } from '../rules/_category_rule_cta'
 
 const nav: { href: string; name: string; icon: IconName }[] = [
   { href: '/', name: 'Home', icon: 'pie-chart' },
@@ -24,8 +23,8 @@ export function Brand({ classes }: { classes?: string }) {
   return <img src="/ifinance-logo.svg" alt="iFinance" class={`shrink-0 object-contain ${classes ?? 'w-9 h-9'}`} />
 }
 
-export function Document({ title, theme = 'system', flash, frame, nonce, user, cta, children }: {
-  title: string; flash?: string; theme?: string; frame?: 'modal' | 'drawer'; nonce?: string; user?:Actor; cta?:RulePrompt; children?: Child
+export function Document({ title, theme = 'system', flash, flashError, frame, nonce, user, cta, children }: {
+  title: string; flash?: string; flashError?:boolean; theme?: string; frame?: 'modal' | 'drawer'; nonce?: string; user?:Actor; cta?:RulePrompt; children?: Child
 }) {
   return <html lang="en" data-theme={theme} data-controller="theme" data-theme-user-preference-value={theme}
     class="h-full text-primary overflow-hidden lg:overflow-auto font-sans">
@@ -51,22 +50,9 @@ export function Document({ title, theme = 'system', flash, frame, nonce, user, c
     </head>
     <body class="h-full overflow-hidden lg:overflow-auto antialiased">
       <div class="fixed z-50 top-6 md:top-4 left-1/2 -translate-x-1/2 w-full md:w-80 px-4 md:px-0 mx-auto md:mx-0 md:right-auto mt-safe">
-        <div id="notification-tray" class="space-y-1 w-full">{flash && <Notice message={flash} />}<div id="cta">
-          {user&&cta&&<section class="rounded-xl border border-secondary bg-container shadow-border-xs p-4 text-sm">
-            <p class="font-medium">Updated to {cta.categoryName}</p>
-            <p class="text-secondary mt-1">Create a rule to automatically categorize similar transactions.</p>
-            <div class="mt-3 flex items-center justify-between gap-3">
-              <form method="post" action={`/users/${user.id}/rule_prompt_settings`} data-turbo-frame="_top" class="flex items-center gap-2">
-                <input type="hidden" name="user[rule_prompt_dismissed_at]" value={new Date().toISOString()} />
-                <input type="hidden" name="user[rule_prompts_disabled]" value="0" />
-                <label class="flex items-center gap-1 text-xs text-secondary"><input type="checkbox" name="user[rule_prompts_disabled]" value="1" />Don't show again</label>
-                <button class="button-secondary" type="submit">Dismiss</button>
-              </form>
-              <Buttonish href={`/rules/new?resource_type=transaction&action_type=set_transaction_category&action_value=${encodeURIComponent(cta.categoryId)}`}
-                frame="modal" variant="outline">Create rule</Buttonish>
-            </div>
-          </section>}
-        </div></div>
+        <div id="notification-tray" class="space-y-1 w-full">{flash && <Notice message={flash} error={flashError} />}
+          <CategoryRuleCTA userId={user?.id} prompt={cta} />
+        </div>
       </div>
       {frame !== 'modal' && <TurboFrame id="modal" />}
       {frame !== 'drawer' && <TurboFrame id="drawer" />}
@@ -94,9 +80,9 @@ export function Document({ title, theme = 'system', flash, frame, nonce, user, c
   </html>
 }
 
-export function Page({ title, user, path = '/', flash, accounts = [], householdCurrency = 'VND', sidebarTab, ledgerRevision, frame, nonce, cta, rightPanel, children }: {
-  title: string; user?: Actor; path?: string; flash?: string; accounts?: AccountBalance[]; sidebarTab?: string
-  householdCurrency?: string; ledgerRevision?:number; frame?: 'modal' | 'drawer'; nonce?: string; cta?:RulePrompt; rightPanel?: Child; children?: Child
+export function Page({ title, user, path = '/', fullPath = path, flash, flashError, accounts = [], householdCurrency = 'VND', sidebarTab, ledgerRevision, syncingAccounts, frame, nonce, cta, rightPanel, children }: {
+  title: string; user?: Actor; path?: string; fullPath?:string; flash?: string; flashError?:boolean; accounts?: AccountBalance[]; sidebarTab?: string
+  householdCurrency?: string; ledgerRevision?:number; syncingAccounts?:ReadonlySet<string>; frame?: 'modal' | 'drawer'; nonce?: string; cta?:RulePrompt; rightPanel?: Child; children?: Child
 }) {
   const sync = ledgerRevision!==undefined && !frame && !path.startsWith('/onboarding')
   const liveContent = sync && (path==='/' || path==='/accounts' || /^\/accounts\/[^/]+$/.test(path))
@@ -109,27 +95,27 @@ export function Page({ title, user, path = '/', flash, accounts = [], householdC
     </div></div>
     {children}
   </main>
-  return <Document title={title} theme={user?.theme} flash={flash} frame={frame} nonce={nonce} user={user} cta={cta}>
+  return <Document title={title} theme={user?.theme} flash={flash} flashError={flashError} frame={frame} nonce={nonce} user={user} cta={cta}>
     {user ? <div class="flex flex-col lg:flex-row h-full bg-surface" data-controller={sync?'app-layout ledger-updates':'app-layout'}
       data-ledger-updates-revision-value={sync?ledgerRevision:undefined}
       data-app-layout-expanded-sidebar-class="w-full" data-app-layout-collapsed-sidebar-class="w-0" data-app-layout-user-id-value={user.id}>
       <div class="hidden fixed inset-0 bg-surface z-20 h-full w-full pt-[calc(env(safe-area-inset-top)+0.75rem)] pr-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pl-3 overflow-y-auto transition-all duration-300"
         data-app-layout-target="mobileSidebar">
         <div class="mb-2"><Buttonish variant="icon" icon="x" action="app-layout#closeMobileSidebar" label="Close sidebar" /></div>
-        <AccountSidebarTabs accounts={accounts} currency={householdCurrency} path={path} mobile tab={sidebarTab} />
+        <AccountSidebarTabs accounts={accounts} currency={householdCurrency} path={path} mobile tab={sidebarTab} syncing={syncingAccounts} />
       </div>
       <nav class="lg:hidden flex justify-between items-center p-3">
         <Buttonish variant="icon" icon="panel-left" action="app-layout#openMobileSidebar" label="Open sidebar" />
-        <a href="/" class="block"><Brand /></a><UserMenu user={user} path={path} />
+        <a href="/" class="block"><Brand /></a><UserMenu user={user} path={fullPath} />
       </nav>
       <div class="hidden lg:block"><nav class="h-full flex flex-col shrink-0 w-[84px] py-4 mr-3">
         <div class="pl-2 mb-3"><a href="/" class="flex justify-center"><Brand /></a></div>
         <ul class="space-y-0.5">{nav.map((item) => <li><NavItem {...item} active={activeRoute(path, item.href)} /></li>)}</ul>
-        <div class="pl-2 mt-auto mx-auto flex flex-col gap-2"><Buttonish href="/feedback" variant="icon" icon="message-circle-question" label="Feedback" /><UserMenu user={user} path={path} /></div>
+        <div class="pl-2 mt-auto mx-auto flex flex-col gap-2"><Buttonish href="/feedback" variant="icon" icon="message-circle-question" label="Feedback" /><UserMenu user={user} path={fullPath} /></div>
       </nav></div>
       <div class={`hidden lg:block py-4 overflow-y-auto shrink-0 max-w-[320px] transition-all duration-300 ${user.show_sidebar ? 'w-full' : 'w-0'}`}
         data-app-layout-target="leftSidebar">
-        <div class="h-full flex flex-col"><div class="overflow-y-auto grow"><AccountSidebarTabs accounts={accounts} currency={householdCurrency} path={path} tab={sidebarTab} /></div></div>
+        <div class="h-full flex flex-col"><div class="overflow-y-auto grow"><AccountSidebarTabs accounts={accounts} currency={householdCurrency} path={path} tab={sidebarTab} syncing={syncingAccounts} /></div></div>
       </div>
       {rightPanel ? <div class="min-h-0 min-w-0 grow overflow-y-auto md:grid md:grid-cols-[minmax(0,1fr)_clamp(14rem,25vw,22rem)] md:grid-rows-[minmax(0,1fr)] md:overflow-hidden">
         {main}{rightPanel}
@@ -148,8 +134,8 @@ export function Heading({ title, description, children }: { title: string; descr
   </header>
 }
 
-export const Panel: FC<{ title?: string; children?: Child }> = ({ title, children }) =>
-  <section class="panel">{title && <h2 class="mb-4">{title}</h2>}{children}</section>
+export const Panel: FC<{ id?:string; title?: string; children?: Child }> = ({ id, title, children }) =>
+  <section id={id} class="panel">{title && <h2 class="mb-4">{title}</h2>}{children}</section>
 
 export function Notice({ message, error = false }: { message?: string; error?: boolean }) {
   return message ? <p role={error ? 'alert' : 'status'} class={'rounded-xl border px-4 py-3 text-sm ' + (error ? 'border-red-200 bg-red-50 text-red-800' : 'border-blue-200 bg-blue-50 text-blue-800')}>{message}</p> : null
@@ -160,28 +146,28 @@ export function Field({ id, label, name, type = 'text', ...props }: FieldProps) 
   return <label class="grid gap-1.5"><span class="text-sm font-medium">{label}</span><input id={id ?? name.replace(/[^a-zA-Z0-9_-]/g,'_')} name={name} type={type} {...props} /></label>
 }
 
-export function MoneyField({ name, currencyName='currency', label, labelTooltip, value, currency='VND', required, disabled,
+export function MoneyField({ name, id=name.replace(/[^a-zA-Z0-9_-]/g,'_'), currencyName='currency', label, labelTooltip, value, rawValue, currency='VND', required, disabled,
   disableCurrency, min=-99999999999999, max=99999999999999, autoSubmit, containerClass='', inputClass='', ariaLabel }: {
-  name:string; currencyName?:string; label?:string; labelTooltip?:string; value?:string|number; currency?:string; required?:boolean; disabled?:boolean
+  name:string; id?:string; currencyName?:string; label?:string; labelTooltip?:string; value?:string|number; rawValue?:string; currency?:string; required?:boolean; disabled?:boolean
   disableCurrency?:boolean; min?:number|string; max?:number|string|null; autoSubmit?:boolean
   containerClass?:string; inputClass?:string; ariaLabel?:string
 }) {
   const code=currencyData(currency)
-  const inputValue=value===undefined||value===null||value===''?'':new Money(String(value)).toFixed(code.default_precision)
+  const inputValue=rawValue??(value===undefined||value===null||value===''?'':new Money(String(value)).toFixed(code.default_precision))
   const autoTarget=autoSubmit?'auto':undefined
-  const id=name.replace(/[^a-zA-Z0-9_-]/g,'_')
   const fieldLabel = label && <label class="form-field__label" for={id}>{label}{required&&<span class="text-red-500 ml-0.5">*</span>}</label>
   return <div class={'form-field '+containerClass} data-controller="money-field">
     {labelTooltip ? <div class="flex items-center justify-between">{fieldLabel}<Tooltip text={labelTooltip} /></div> : fieldLabel}
     <div class="form-field__body"><div class="flex items-center gap-1">
       <div class="flex grow items-center gap-1"><span class="text-subdued text-sm" data-money-field-target="symbol">{code.symbol}</span>
-        <input class={'form-field__input '+inputClass} id={id} name={name} type="number" value={inputValue} min={min} max={max??undefined} step={currencyStep(currency)}
+        <input class={'form-field__input '+inputClass} id={id} name={name} type={rawValue===undefined?'number':'text'} value={inputValue} min={min} max={max??undefined} step={currencyStep(currency)}
+          inputMode={rawValue===undefined?undefined:'decimal'}
           aria-label={ariaLabel??label}
           required={required} disabled={disabled} data-money-field-target="amount" data-auto-submit-form-target={autoTarget} />
       </div>
       {disableCurrency?<span class="w-fit px-2 py-1.5 text-sm text-subdued">{code.iso_code}</span>:
         <select class="w-fit pr-5 form-field__input" name={currencyName} value={currency}
-          data-money-field-target="currency" data-action="change->money-field#handleCurrencyChange" data-auto-submit-form-target={autoTarget}>
+          data-money-field-target="currency" data-action="change->money-field#handleCurrencyChange">
           {currencyOptions().map((option)=><option value={option.value} selected={option.value===currency}>{option.value}</option>)}
         </select>}
     </div></div>
@@ -190,7 +176,7 @@ export function MoneyField({ name, currencyName='currency', label, labelTooltip,
 
 type Option = { value: string; label: string }
 export function Select({ label, name, options, selected, placeholder, required, disabled, 'data-action': action, 'data-rule-condition-target': conditionTarget, 'data-auto-submit-form-target': autoSubmitTarget }: {
-  label: string; name: string; options: Option[]; selected?: string | null; placeholder?: string; required?: boolean; disabled?:boolean
+  label: string; name: string; options: readonly Option[]; selected?: string | null; placeholder?: string; required?: boolean; disabled?:boolean
   'data-action'?: string; 'data-rule-condition-target'?:string; 'data-auto-submit-form-target'?:string
 }) {
   return <label class="grid gap-1.5"><span class="text-sm font-medium">{label}</span>
@@ -228,12 +214,6 @@ export function itemOptions(items: { id: string; name: string }[]) { return item
 
 export function displayDate(day: string) {
   return day.slice(0, 10).split('-').reverse().join('/')
-}
-
-const longDateFormat = new Intl.DateTimeFormat('en-US', { month: 'long', day: '2-digit', year: 'numeric', timeZone: 'UTC' })
-
-export function displayLongDate(day: string) {
-  return longDateFormat.format(new Date(day.slice(0, 10) + 'T00:00:00Z'))
 }
 
 export function flowMoney(amount: string, code: string) {

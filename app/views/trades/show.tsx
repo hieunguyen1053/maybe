@@ -6,13 +6,13 @@ import { TradeHeader } from './_header'
 
 export type TradeEdit = { date?: string; nature?: string; quantity?: string; price?: string; notes?: string; excluded?: string }
 
-export function TradeDrawer({ entry, ticker, marketPrice, today, draft = {}, error }: {
-  entry: Entry; ticker: string; marketPrice: SecurityPrice | null; today: string; draft?: TradeEdit; error?: string
+export function TradeDrawer({ entry, ticker, marketPrice, today, draft = {}, error, locale }: {
+  entry: Entry; ticker: string; marketPrice: SecurityPrice | null; today: string; draft?: TradeEdit; error?: string; locale?:string
 }) {
   const action = `/trades/${entry.id}`
   const summaryClass = 'cursor-pointer px-3 py-2 bg-surface rounded-xl text-sm font-medium'
   const price = draft.price ?? entry.price ?? ''
-  return <Dialog title={entry.name} variant="drawer" header={<TradeHeader entry={entry} ticker={ticker} marketPrice={marketPrice} />}>
+  return <Dialog title={entry.name} variant="drawer" header={<TradeHeader entry={entry} ticker={ticker} marketPrice={marketPrice} locale={locale} />}>
     <div class="space-y-4">
       <Notice message={error} error />
       <details open><summary class={summaryClass}>Details</summary>

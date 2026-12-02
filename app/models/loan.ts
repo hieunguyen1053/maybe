@@ -1,6 +1,7 @@
 import { decimal, Money } from '../../lib/money'
 import { InputError } from './application_record'
 import { saveManualAccount, type ExistingManualAccount } from './account/manual_form'
+import type { JobQueue } from '../jobs/dispatch'
 
 export const loanRateTypes = [
   { value:'fixed', label:'Fixed' }, { value:'variable', label:'Variable' }, { value:'adjustable', label:'Adjustable' },
@@ -46,6 +47,6 @@ const detailParsers = {
   },
 }
 
-export function saveLoan(db: D1Database, input: Record<string,unknown>, existing?: ExistingManualAccount) {
-  return saveManualAccount(db,input,'loan',detailParsers,existing,loanSubtypes.map(({value})=>value))
+export function saveLoan(db: D1Database, input: Record<string,unknown>, existing?: ExistingManualAccount, queue?:JobQueue) {
+  return saveManualAccount(db,input,'loan',detailParsers,existing,loanSubtypes.map(({value})=>value),queue)
 }

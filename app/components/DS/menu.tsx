@@ -11,17 +11,18 @@ export type MenuItem = {
   destructive?: boolean
 }
 
-export function Menu({ items, label = 'More actions', children, placement = 'bottom-end', offset = 12,
-  variant = 'icon', buttonText = 'New', buttonIcon = 'plus' }: {
-  items: MenuItem[]; label?: string; children?: Child; placement?: string; offset?: number
-  variant?: 'icon' | 'button'; buttonText?: string; buttonIcon?: IconName
+export function Menu({ items, label = 'More actions', children, placement = 'bottom-end', offset = 12, testid, buttonId,
+  variant = 'icon', buttonText = 'New', buttonIcon = 'plus', buttonContent, buttonClass }: {
+  items: MenuItem[]; label?: string; children?: Child; placement?: string; offset?: number; testid?:string; buttonId?:string
+  variant?: 'icon' | 'button'; buttonText?: string; buttonIcon?: IconName; buttonContent?:Child; buttonClass?:string
 }) {
-  return <div data-controller="DS--menu" data-DS--menu-placement-value={placement} data-DS--menu-offset-value={offset}>
+  return <div data-controller="DS--menu" data-DS--menu-placement-value={placement} data-DS--menu-offset-value={offset} data-testid={testid}>
     {variant === 'icon'
-      ? <button type="button" data-DS--menu-target="button" aria-label={label}
+      ? <button id={buttonId} type="button" data-DS--menu-target="button" aria-label={label}
           class="inline-flex h-9 w-9 items-center justify-center rounded-lg hover:bg-gray-100 theme-dark:hover:bg-gray-700"><Icon name="ellipsis" /></button>
-      : <button type="button" data-DS--menu-target="button" class="inline-flex items-center gap-1 rounded-lg bg-gray-50 px-3 py-2 text-sm font-medium text-primary hover:bg-gray-100 theme-dark:bg-gray-700 theme-dark:hover:bg-gray-600">
-          <Icon name={buttonIcon} />{buttonText}</button>}
+      : <button id={buttonId} type="button" data-DS--menu-target="button" aria-label={buttonContent?label:undefined}
+          class={buttonClass??'inline-flex items-center gap-1 rounded-lg bg-gray-50 px-3 py-2 text-sm font-medium text-primary hover:bg-gray-100 theme-dark:bg-gray-700 theme-dark:hover:bg-gray-600'}>
+          {buttonContent ?? <><Icon name={buttonIcon} />{buttonText}</>}</button>}
     <div data-DS--menu-target="content" class="px-2 lg:px-0 max-w-full hidden z-50">
       <div class="mx-auto min-w-[200px] shadow-border-xs bg-container rounded-lg">
         <div class="py-1">

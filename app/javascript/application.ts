@@ -2,16 +2,24 @@ import { Application, Controller } from '@hotwired/stimulus'
 import * as Turbo from '@hotwired/turbo'
 import AppLayout from './controllers/app_layout_controller'
 import Theme from './controllers/theme_controller'
+import Onboarding from './controllers/onboarding_controller.js'
+import ProfileImagePreview from './controllers/profile_image_preview_controller.js'
 import AutoSubmitForm from './controllers/auto_submit_form_controller'
+import Clipboard from './controllers/clipboard_controller.js'
 import Category from './controllers/category_controller.js'
+import BudgetForm from './controllers/budget_form_controller.js'
 import ColorAvatar from './controllers/color_avatar_controller.js'
 import MoneyField from './controllers/money_field_controller.js'
 import MobileCellInteraction from './controllers/mobile_cell_interaction_controller.js'
 import TransferMatch from './controllers/transfer_match_controller.js'
 import BulkSelect from './controllers/bulk_select_controller'
 import Hotkey from './controllers/hotkey_controller'
+import PreserveScroll from './controllers/preserve_scroll_controller.js'
+import ScrollOnConnect from './controllers/scroll_on_connect_controller.js'
 import ListKeyboardNavigation from './controllers/list_keyboard_navigation_controller.js'
+import ListFilter from './controllers/list_filter_controller.js'
 import LedgerUpdates from './controllers/ledger_updates_controller'
+import SecurityPicker from './controllers/security_picker_controller'
 import RulesForm from './controllers/rules_controller.js'
 import RuleConditions from './controllers/rule/conditions_controller.js'
 import RuleActions from './controllers/rule/actions_controller.js'
@@ -23,7 +31,7 @@ import Dialog from '../components/DS/dialog_controller'
 import Menu from '../components/DS/menu_controller'
 import Tooltip from '../components/DS/tooltip_controller.js'
 import ConfirmDialog from './controllers/confirm_dialog_controller'
-import Papa from 'papaparse'
+import { parseImportCsv, type CsvCell } from '../models/import/csv'
 import QRCode from 'qrcode'
 import '../assets/tailwind/worker.css'
 
@@ -32,7 +40,9 @@ const app = Application.start()
 Object.defineProperty(window, 'Turbo', { value: Turbo, configurable: true })
 Turbo.StreamActions.redirect = function () {
   const target = this.target
-  if (target) Turbo.visit(target)
+  const frame = this.getAttribute('data-turbo-frame')
+  const visit = Turbo.visit as unknown as (location:string, options?:{frame:string})=>void
+  if (target) visit(target,frame?{frame}:undefined)
 }
 Turbo.StreamActions.update_budget_limit = function () {
   const input = document.getElementById(this.target)
@@ -46,11 +56,15 @@ class WorkerAppLayout extends AppLayout {
 
 app.register('app-layout', WorkerAppLayout)
 app.register('ledger-updates', LedgerUpdates)
+app.register('list-filter', ListFilter)
 app.register('rules', RulesForm)
 app.register('rule--conditions', RuleConditions)
 app.register('rule--actions', RuleActions)
 app.register('theme', Theme)
+app.register('onboarding', Onboarding)
+app.register('profile-image-preview', ProfileImagePreview)
 app.register('auto-submit-form', AutoSubmitForm)
+app.register('clipboard', Clipboard)
 app.register('category', Category)
 app.register('color-avatar', ColorAvatar)
 app.register('money-field', MoneyField)
@@ -93,6 +107,8 @@ class AccountPage extends Controller {
 app.register('account-page', AccountPage)
 app.register('bulk-select', BulkSelect)
 app.register('hotkey', Hotkey)
+app.register('preserve-scroll', PreserveScroll)
+app.register('scroll-on-connect', ScrollOnConnect)
 app.register('list-keyboard-navigation', ListKeyboardNavigation)
 app.register('time-series-chart', Chart)
 app.register('sankey-chart', Sankey)
@@ -103,31 +119,9 @@ app.register('DS--menu', Menu)
 app.register('DS--tooltip', Tooltip)
 app.register('confirm-dialog', ConfirmDialog)
 
-class BudgetForm extends Controller<HTMLFormElement> {
-  toggleAutoFill(event: Event) {
-    const params=(event as Event & {params:{income:{key:string;value:string};spending:{key:string;value:string}}}).params
-    const checked=(event.target as HTMLInputElement).checked
-    for(const suggestion of [params.income,params.spending]) {
-      const input=this.element.querySelector<HTMLInputElement>(`[name="${suggestion.key}"]`)
-      if(input) input.value=checked?suggestion.value:''
-    }
-  }
-}
 app.register('budget-form',BudgetForm)
 
 class TradeForm extends Controller<HTMLFormElement> {
-  connect() {
-    this.syncSecurity()
-  }
-
-  syncSecurity(event?: Event) {
-    const security=this.element.querySelector<HTMLSelectElement>('[name="security_id"]')
-    const ticker=this.element.querySelector<HTMLInputElement>('[name="model[manual_ticker]"]')
-    if(!security||!ticker) return
-    if(event?.target===ticker&&ticker.value.trim()) security.value=''
-    ticker.required=!security.value
-  }
-
   syncCurrency(event: Event) {
     const account=event.target as HTMLSelectElement
     const currency=account.selectedOptions[0]?.textContent?.split(' · ').at(-1)?.trim()
@@ -149,6 +143,7 @@ class TradeForm extends Controller<HTMLFormElement> {
   }
 }
 app.register('trade-form',TradeForm)
+app.register('security-picker',SecurityPicker)
 
 class OAuthFormPost extends Controller<HTMLFormElement> {
   connect() {
@@ -266,22 +261,19 @@ class CsvUpload extends Controller<HTMLFormElement> {
       const raw = file ? await file.text() : String(values.get('import[raw_file_str]') ?? values.get('raw_text') ?? '')
       if (!raw.trim()) throw new Error('Choose a CSV file or paste CSV data.')
       const separator = String(values.get('import[col_sep]') ?? values.get('col_sep') ?? ',')
-      const result = Papa.parse<string[]>(raw.trim(), { delimiter:separator })
-      const [first, ...data] = result.data
-      if (result.errors.length || !first?.length || !data.length) throw new Error('CSV must include headers and at least one valid row.')
-      const headers = first
+      const {headers,rows,valid} = parseImportCsv(raw,separator)
+      if (!valid) throw new Error('CSV must include headers and at least one valid row.')
       const existing = this.element.dataset.importId
       const filename = file?.name ?? 'import.csv'
       const { id } = existing ? { id: existing } : await postJson<{ id: string }>('/imports/drafts', { kind: values.get('kind'), filename, headers })
       const accountId = values.get('import[account_id]')
       const { uploadId } = await requestJson<{ uploadId: string }>(`/imports/${id}/upload`, { method:'PUT', headers:{ 'Content-Type':'application/json' },
-        body:JSON.stringify({ filename,headers,separator,expectedRows:data.length,accountId:accountId ?? undefined }) })
-      const normalizedRows=data.map((row)=>row.map((cell)=>cell.trim()))
-      for (let offset = 0; offset < normalizedRows.length;) {
-        const batch: string[][] = []
+        body:JSON.stringify({ filename,headers,separator,expectedRows:rows.length,accountId:accountId ?? undefined,preserveEmptyCells:true }) })
+      for (let offset = 0; offset < rows.length;) {
+        const batch: CsvCell[][] = []
         let bytes = 0
-        while (batch.length < 25 && offset + batch.length < normalizedRows.length) {
-          const row = normalizedRows[offset + batch.length]
+        while (batch.length < 25 && offset + batch.length < rows.length) {
+          const row = rows[offset + batch.length]
           const size = new Blob([JSON.stringify(row)]).size
           if (batch.length && bytes + size > 80_000) break
           batch.push(row)
@@ -289,7 +281,7 @@ class CsvUpload extends Controller<HTMLFormElement> {
         }
         await postJson(`/imports/${id}/rows`, { start: offset + 1, rows: batch, uploadId })
         offset += batch.length
-        this.statusTarget.textContent = `Saved ${offset.toLocaleString('en-US')} / ${normalizedRows.length.toLocaleString('en-US')} rows.`
+        this.statusTarget.textContent = `Saved ${offset.toLocaleString('en-US')} / ${rows.length.toLocaleString('en-US')} rows.`
       }
       window.location.assign(`/imports/${id}/configuration?template_hint=true&notice=CSV+uploaded+successfully.`)
     } catch (error) {
@@ -297,6 +289,20 @@ class CsvUpload extends Controller<HTMLFormElement> {
       if (button instanceof HTMLButtonElement) button.disabled = false
     }
   }
+}
+
+async function resizedAvatar(file:File) {
+  if (file.size>10_000_000) throw new Error('Image must be smaller than 10 MB.')
+  const image = await createImageBitmap(file)
+  const canvas = document.createElement('canvas')
+  canvas.width = 256
+  canvas.height = 256
+  const size = Math.min(image.width,image.height)
+  canvas.getContext('2d')?.drawImage(image,(image.width-size)/2,(image.height-size)/2,size,size,0,0,256,256)
+  image.close()
+  const blob = await new Promise<Blob|null>((resolve)=>canvas.toBlob(resolve,'image/webp',0.85))
+  if (!blob) throw new Error('Unable to process the image.')
+  return blob
 }
 
 class AvatarUpload extends Controller<HTMLFormElement> {
@@ -310,16 +316,7 @@ class AvatarUpload extends Controller<HTMLFormElement> {
     const button = event.submitter as HTMLButtonElement
     button.disabled = true
     try {
-      if (file.size > 10_000_000) throw new Error('Image must be smaller than 10 MB.')
-      const image = await createImageBitmap(file)
-      const canvas = document.createElement('canvas')
-      canvas.width = 256
-      canvas.height = 256
-      const size = Math.min(image.width, image.height)
-      canvas.getContext('2d')?.drawImage(image, (image.width - size) / 2, (image.height - size) / 2, size, size, 0, 0, 256, 256)
-      image.close()
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.85))
-      if (!blob) throw new Error('Unable to process the image.')
+      const blob = await resizedAvatar(file)
       await requestJson('/settings/avatar', { method: 'POST', body: blob, headers: { 'Content-Type': blob.type } })
       window.location.reload()
     } catch (error) {
@@ -329,18 +326,64 @@ class AvatarUpload extends Controller<HTMLFormElement> {
   }
 }
 
+class OnboardingAvatar extends Controller<HTMLFormElement> {
+  static targets = ['status']
+  declare statusTarget: HTMLElement
+  private preparing = false
+  private ready = false
+
+  async prepare(event:SubmitEvent) {
+    const input = this.element.elements.namedItem('user[profile_image]')
+    if (!(input instanceof HTMLInputElement) || this.ready) return
+    const file = input.files?.[0]
+    if (!file) return
+    event.preventDefault()
+    if (this.preparing) return
+    this.preparing = true
+    const button = event.submitter instanceof HTMLButtonElement ? event.submitter : undefined
+    if (button) button.disabled = true
+    this.statusTarget.textContent = ''
+    try {
+      const blob = await resizedAvatar(file)
+      if (input.files?.[0]!==file) return
+      const transfer = new DataTransfer()
+      transfer.items.add(new File([blob],'profile-photo',{type:blob.type}))
+      input.files = transfer.files
+      this.ready = true
+      if (button) button.disabled = false
+      this.element.requestSubmit(button)
+    } catch (error) {
+      this.statusTarget.textContent = error instanceof Error ? error.message : 'Unable to process the image.'
+    } finally {
+      this.preparing = false
+      this.ready = false
+      if (button) button.disabled = false
+    }
+  }
+}
+
 class RefreshPage extends Controller {
-  static values = { url: String }
+  static values = {url:String,frame:Boolean,interval:{type:Number,default:2000}}
   declare urlValue: string
+  declare frameValue: boolean
+  declare intervalValue: number
   timer?: number
 
   connect() {
     this.timer = window.setInterval(async () => {
+      if (this.frameValue) {
+        const frame = this.element.closest<Turbo.FrameElement>('turbo-frame')
+        if (frame&&!frame.hasAttribute('busy')) {
+          if (frame.src) void frame.reload()
+          else frame.src = this.urlValue
+        }
+        return
+      }
       try {
         const { active } = await requestJson<{ active: boolean }>(this.urlValue)
         if (!active) window.location.reload()
       } catch { if (this.timer) window.clearInterval(this.timer) }
-    }, 2000)
+    }, this.intervalValue)
   }
 
   disconnect() { if (this.timer) window.clearInterval(this.timer) }
@@ -354,5 +397,6 @@ class MfaQr extends Controller<HTMLCanvasElement> {
 
 app.register('csv-upload', CsvUpload)
 app.register('avatar-upload', AvatarUpload)
+app.register('onboarding-avatar', OnboardingAvatar)
 app.register('refresh-page', RefreshPage)
 app.register('mfa-qr', MfaQr)

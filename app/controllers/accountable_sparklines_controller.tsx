@@ -15,11 +15,11 @@ accountableSparklineRoutes.get('/accountable_sparklines/:type', (c)=>{
   if (!accountable) throw new InputError('Account type not found.',404)
   const { type, classification } = accountable
   const favorableDirection = classification==='liability'?'down':'up'
-  return cachedSparkline(c,`group:${type}`,async({currency,family_id})=>{
+  return cachedSparkline(c,`group:${type}`,async({currency,family_id,locale})=>{
     const accounts = await rows<{id:string}>(c.env.DB,`SELECT id FROM visible_accounts
       WHERE type=? AND status IN ('active','draft') AND family_id=?`,type,family_id)
     if (!accounts.length) return <TurboFrame id={`${type}_sparkline`} />
     const points = await c.env.COMPUTE.getByName('report').accountGroupTrend(accounts.map(({id})=>id),{currency,favorableDirection})
-    return <Sparkline id={`${type}_sparkline`} chartId={`sparkline_chart_${type}`} series={chartSeries(points,currency,favorableDirection)} group />
+    return <Sparkline id={`${type}_sparkline`} chartId={`sparkline_chart_${type}`} series={chartSeries(points,currency,favorableDirection,locale)} group />
   })
 })

@@ -3,8 +3,12 @@ import { currencies } from '../app/models/currencies.generated'
 import { InputError } from '../app/models/application_record'
 
 export const Money = Decimal.clone({ precision: 48, rounding: Decimal.ROUND_HALF_UP })
-const maxAmount = new Money('999999999999999.9999')
+export const maxAmount = new Money('999999999999999.9999')
 const amountOffset = 10n ** 19n
+
+export function decimalPrefix(value:string) {
+  return /^[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:e[+-]?\d(?:_?\d)*)?/i.exec(value.trim())?.[0].replaceAll('_','')
+}
 
 export function decimal(value: unknown, label = 'Amount', scale = 4) {
   const raw = typeof value === 'number' ? String(value) : value
@@ -47,10 +51,10 @@ export function currencyStep(value:unknown='VND') {
   return 1 / 10 ** data.default_precision
 }
 
-export function currencyOptions() {
+export function currencyOptions(labelStyle:'code'|'name'='code') {
   return Object.values(currencies as unknown as Record<string,CurrencyData>)
     .sort((a,b)=>a.priority-b.priority || a.name.localeCompare(b.name))
-    .map((item)=>({value:item.iso_code,label:item.iso_code+' · '+item.name}))
+    .map(({iso_code,name})=>({value:iso_code,label:labelStyle==='name'?`${name} (${iso_code})`:`${iso_code} · ${name}`}))
 }
 
 export function formatMoney(value: string | Decimal, code = 'VND', { precision }: { precision?: number } = {}) {

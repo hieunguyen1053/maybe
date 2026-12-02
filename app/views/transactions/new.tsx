@@ -37,7 +37,7 @@ export function NewTransaction({ accounts, categories, tags, account, nature, er
             <select class="form-field__input text-ellipsis" id="entry_account_id" name="entry[account_id]" required><option value="">Select an Account</option>
               {accounts.filter((a) => a.status==='active').map((a) => <option value={a.id} selected={input.account_id === a.id}>{a.name}</option>)}</select></div>}
         <MoneyField name="entry[amount]" currencyName="entry[currency]" label="Amount" value={String(input.amount ?? '')}
-          currency={String(input.currency ?? defaultCurrency)} required />
+          rawValue={error&&typeof input.amount==='string'?input.amount:undefined} currency={defaultCurrency} required />
         <div class="form-field"><label class="form-field__label" for="entry_entryable_attributes_category_id">Category</label>
           <select class="form-field__input" id="entry_entryable_attributes_category_id" name="entry[entryable_attributes][category_id]">
             <option value="">Select a Category</option>{categories.filter((c) => c.classification === (isIncome ? 'income' : 'expense'))
@@ -49,7 +49,8 @@ export function NewTransaction({ accounts, categories, tags, account, nature, er
         <span class="text-sm text-primary font-medium">Details</span><Icon name="chevron-down" /></summary>
         <div class="mt-2 space-y-2"><div class="form-field h-40"><label for="entry_tags" class="form-field__label">Tags</label>
           <select id="entry_tags" class="form-field__input" name="entry[entryable_attributes][tag_ids][]" multiple>
-            <option value="">(none)</option>{tags.map((tag) => <option value={tag.id}>{tag.name}</option>)}</select></div>
+            <option value="">(none)</option>{tags.map((tag) => <option value={tag.id}
+              selected={Array.isArray(input.tag_ids)&&input.tag_ids.includes(tag.id)}>{tag.name}</option>)}</select></div>
           <div class="form-field"><label class="form-field__label" for="entry_notes">Notes</label>
             <textarea class="form-field__input" id="entry_notes" name="entry[notes]" rows={5} placeholder="Enter a note">{String(input.notes ?? '')}</textarea></div></div>
       </details>

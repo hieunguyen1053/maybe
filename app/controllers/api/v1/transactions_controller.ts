@@ -5,14 +5,15 @@ import { familyCurrency, familyTimeZone, InputError, minimumEntryDate } from '..
 import { deleteEntry, queryEntries, saveTransaction, serializeTransaction, transactionDetail, transactionEntryId } from '../../../models/ledger'
 import { autoMatchTransfer } from '../../../models/transfer/matcher'
 import { form, jsonObject, type AppContext } from '../../application_controller'
-import { apiAmount, apiDate, apiPageParams, blankApiValue } from './request_params'
+import { apiAmount, apiDate, apiPageParams, apiScalarQuery, blankApiValue } from './request_params'
 
 export const transactionsApi = new Hono<Environment>()
 const createFields = ['account_id','date','amount','name','description','notes','currency','category_id','merchant_id','nature','tag_ids']
 const updateFields = createFields.filter((field)=>field!=='account_id'&&field!=='currency')
 
 transactionsApi.get('/api/v1/transactions',async(c)=>{
-  const query = c.req.query()
+  const multiple = c.req.queries()
+  const query = apiScalarQuery(multiple)
   const {page,perPage} = apiPageParams(query)
   query.page = String(page)
   query.per_page = String(perPage)
@@ -33,14 +34,23 @@ transactionsApi.get('/api/v1/transactions',async(c)=>{
     if (!(error instanceof InputError)) throw error
     return c.json({error:'bad_request',message:error.message},400)
   }
-  const multiple = c.req.queries()
   const arrays:Record<string,string[]> = {}
+  for (const key of ['account_id','category_id','merchant_id'] as const) {
+    if (multiple[`${key}[]`]?.length) {
+      arrays[key] = multiple[`${key}[]`]
+      delete query[key]
+    }
+    if (blankApiValue(query[key])) delete query[key]
+  }
   for (const key of ['account_ids','category_ids','merchant_ids','tag_ids']) {
     const items = multiple[`${key}[]`] ?? (blankApiValue(query[key])?[]:[query[key]])
     if (items.length) arrays[key] = items
+    delete query[key]
   }
-  const result = await queryEntries(c.env.DB,query,arrays,false,{lastPageOnOverflow:true,familyId:c.get('apiFamilyId')})
-  return c.json({transactions:result.entries.map(serializeTransaction),pagination:result.pagination})
+  const result = await queryEntries(c.env.DB,query,arrays,false,{apiFilters:true,lastPageOnOverflow:true,familyId:c.get('apiFamilyId')})
+  // Rails eager-loads only the tags selected by its join when a tag filter is present.
+  const matchingTags = arrays.tag_ids && new Set(arrays.tag_ids)
+  return c.json({transactions:result.entries.map((entry)=>serializeTransaction(entry,matchingTags)),pagination:result.pagination})
 })
 
 async function loadTransaction(c:AppContext,id:string) {
@@ -117,7 +127,7 @@ transactionsApi.post('/api/v1/transactions',async(c)=>{
   let id:string
   try {
     id = await saveTransaction(db,{...data,amount:apiAmount(data.amount).toFixed(),currency:data.currency===false||data.currency===undefined
-      ? await familyCurrency(db) : data.currency},undefined,{familyId,preserveText:true})
+      ? await familyCurrency(db) : data.currency},undefined,{familyId,preserveText:true,queue:c.env.JOBS})
   } catch (error) {
     if (!(error instanceof InputError) || error.status!==422) throw error
     return invalidTransaction(c,true,[error.message])
@@ -140,7 +150,7 @@ transactionsApi.on(['PUT','PATCH'],'/api/v1/transactions/:id',async(c)=>{
   for (const field of ['category_id','merchant_id','tag_ids']) if (blankApiValue(data[field])) delete data[field]
   try {
     if (data.amount!==undefined) data.amount = apiAmount(data.amount).toFixed()
-    await saveTransaction(db,data,entryId,{allowTransfer:true,familyId,preserveText:true})
+    await saveTransaction(db,data,entryId,{allowTransfer:true,familyId,preserveText:true,queue:c.env.JOBS})
   } catch (error) {
     if (!(error instanceof InputError) || error.status!==422) throw error
     return invalidTransaction(c,false,[error.message])
@@ -151,6 +161,6 @@ transactionsApi.on(['PUT','PATCH'],'/api/v1/transactions/:id',async(c)=>{
 
 transactionsApi.delete('/api/v1/transactions/:id',async(c)=>{
   const entry = await loadTransaction(c,c.req.param('id'))
-  await deleteEntry(c.env.DB,entry.id)
+  await deleteEntry(c.env.DB,entry.id,c.env.JOBS)
   return c.json({message:'Transaction deleted successfully'})
 })

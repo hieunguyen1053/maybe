@@ -1,9 +1,13 @@
-import { Money } from '../../../../lib/money'
-import { date, InputError, pageParams } from '../../../models/application_record'
+import { date, pageParams } from '../../../models/application_record'
+export { railsNumericAmount as apiAmount } from '../../../models/entry_search'
 
 function integerPrefix(value?:string) {
   const prefix = /^[+-]?\d(?:_?\d)*/.exec(value?.trim()??'')?.[0]
   return prefix?.replaceAll('_','')??'0'
+}
+
+export function apiScalarQuery(parameters:Record<string,string[]>) {
+  return Object.fromEntries(Object.entries(parameters).map(([key,values])=>[key,values.at(-1)??'']))
 }
 
 export function apiPageParams(query:Record<string,string>) {
@@ -13,17 +17,6 @@ export function apiPageParams(query:Record<string,string>) {
 export function blankApiValue(value:unknown) {
   return value===null || value===undefined || value===false ||
     (typeof value==='string' && !value.trim()) || (Array.isArray(value) && !value.length)
-}
-
-export function apiAmount(value:unknown) {
-  if (blankApiValue(value)) return new Money(0)
-  if (typeof value!=='number' && typeof value!=='string') throw new InputError('Amount is invalid.')
-  const prefix = typeof value==='string'
-    ? /^[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:e[+-]?\d(?:_?\d)*)?/i.exec(value.trim())?.[0]
-    : undefined
-  const amount = typeof value==='number'?value:Number(prefix?.replaceAll('_','')??0)
-  if (!Number.isFinite(amount)) throw new InputError('Amount is outside the supported range.')
-  return new Money(amount)
 }
 
 const months = ['january','february','march','april','may','june','july','august','september','october','november','december']

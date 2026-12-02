@@ -5,6 +5,7 @@ import { familyCurrency, first, InputError } from '../../models/application_reco
 import { accountables, accountableTypeNames } from '../../models/account/accountable'
 import { saveManualAccount, type ExistingManualAccount, type ManualAccountType } from '../../models/account/manual_form'
 import type { Account } from '../../models/ledger'
+import type { JobQueue } from '../../jobs/dispatch'
 import { currency as validCurrency } from '../../../lib/money'
 import { AccountMethodPicker, accountMethodTitle } from '../../views/accounts/new'
 import { ManualAccountForm, type AccountEditor } from '../../views/accounts/_manual_form'
@@ -12,7 +13,7 @@ import { backPath, form, redirect, render, returnPath, type AppContext } from '.
 
 export function manualAccountRoutes({ type, fields = [], save, editor, methodPicker = true, title }: {
   type:ManualAccountType; fields?:string[]; methodPicker?:boolean; title?:string
-  save?:(db:D1Database,input:Record<string,unknown>,existing?:ExistingManualAccount)=>Promise<string>
+  save?:(db:D1Database,input:Record<string,unknown>,existing?:ExistingManualAccount,queue?:JobQueue)=>Promise<string>
   editor?:(props:AccountEditor,c:AppContext)=>Child|Promise<Child>
 }) {
   const routes = new Hono<Environment>()
@@ -58,7 +59,8 @@ export function manualAccountRoutes({ type, fields = [], save, editor, methodPic
     ])
     const returnTo = returnPath(data['account[return_to]'])
     try {
-      const id = save ? await save(c.env.DB,input,existing) : await saveManualAccount(c.env.DB,input,type,{},existing)
+      const id = save ? await save(c.env.DB,input,existing,c.env.JOBS)
+        : await saveManualAccount(c.env.DB,input,type,{},existing,undefined,c.env.JOBS)
       const destination = `/accounts/${id}`
       return existing ? redirect(c,backPath(c,destination),`${notice} updated`) : redirect(c,returnTo ?? destination,`${notice} created`)
     } catch (error) {

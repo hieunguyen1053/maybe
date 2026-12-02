@@ -218,7 +218,7 @@ ruleRoutes.post('/rules/:id/apply',async(c)=>{
   const result = await sql(c.env.DB,'UPDATE rules SET active=1,updated_at=? WHERE id=? AND '+familyRules,
     new Date().toISOString(),id).run()
   if (!result.meta.changes) return c.notFound()
-  await runRule(c.env,id,true)
+  await runRule(c.env,id)
   return redirect(c,backPath(c,'/rules'),'Transaction rule activated')
 })
 

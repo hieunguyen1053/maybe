@@ -3,6 +3,7 @@ import { Dialog } from '../components/DS/buttonish'
 import { familyToday, first, rows, sql, touchLedger } from '../models/application_record'
 import { holdingAverageCosts, holdingRouteKey, holdingRouteParts } from '../models/holding'
 import type { Entry } from '../models/ledger'
+import { commitAccountWrites } from '../models/sync'
 import { currentSecurityPrice } from '../models/security'
 import { HoldingsIndex } from '../views/holdings/index'
 import { HoldingDrawer } from '../views/holdings/show'
@@ -61,7 +62,7 @@ holdingRoutes.get('/holdings/:id', async (c) => {
   ])
   const action = `/holdings/${encodeURIComponent(holdingRouteKey(account.id, position.id))}`
   return render(c, position.name || position.ticker, <HoldingDrawer action={action} account={account} position={position}
-    averageCost={costs.get(position.id) ?? null} marketPrice={marketPrice} trades={trades} />, 200, { frame:'drawer' })
+    averageCost={costs.get(position.id) ?? null} marketPrice={marketPrice} trades={trades} locale={c.get('user').family_locale} />, 200, { frame:'drawer' })
 })
 
 holdingRoutes.on(['DELETE', 'POST'], '/holdings/:id', async (c) => {
@@ -72,10 +73,12 @@ holdingRoutes.on(['DELETE', 'POST'], '/holdings/:id', async (c) => {
   if (!holding) return c.notFound()
   const { account, position } = holding
   const db = c.env.DB
-  await db.batch([
-    sql(db, "DELETE FROM entries WHERE account_id=? AND security_id=? AND kind='trade'", account.id, position.id),
+  await commitAccountWrites(db,[
+    sql(db, `DELETE FROM entries WHERE id IN (
+      SELECT id FROM ledger WHERE account_id=? AND security_id=? AND kind='trade'
+    )`,account.id,position.id),
     touchLedger(db),
-  ])
+  ],[account.id],c.env.JOBS)
   const accountPath = `/accounts/${account.id}`
   const message = 'Holding deleted'
   const stream = 'text/vnd.turbo-stream.html'
@@ -83,5 +86,6 @@ holdingRoutes.on(['DELETE', 'POST'], '/holdings/:id', async (c) => {
     return c.html(<turbo-stream action="redirect" target={noticePath(accountPath, message)}><template></template></turbo-stream>, 200,
       { 'Content-Type':stream + '; charset=UTF-8', Vary:'Accept' })
   }
-  return redirect(c, backPath(c, accountPath), message)
+  const previous = backPath(c,accountPath)
+  return redirect(c,previous.startsWith('/holdings/')?accountPath:previous,message)
 })

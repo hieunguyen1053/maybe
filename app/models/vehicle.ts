@@ -1,6 +1,7 @@
 import { saveManualAccount, type ExistingManualAccount } from './account/manual_form'
 import { storedInteger } from './application_record'
 import { formatMeasurement } from './measurement'
+import type { JobQueue } from '../jobs/dispatch'
 
 export const defaultMileageUnit = 'mi'
 export const vehicleMileageUnits = [{ value:'mi', label:'Miles' }, { value:'km', label:'Kilometers' }]
@@ -17,7 +18,7 @@ const detailParsers = {
   mileage_unit: (value:string) => value,
 }
 
-export function saveVehicle(db: D1Database, input: Record<string,unknown>, existing?: ExistingManualAccount) {
+export function saveVehicle(db: D1Database, input: Record<string,unknown>, existing?: ExistingManualAccount, queue?:JobQueue) {
   const details = !existing && input.mileage_unit === undefined ? {...input,mileage_unit:defaultMileageUnit} : input
-  return saveManualAccount(db,details,'vehicle',detailParsers,existing)
+  return saveManualAccount(db,details,'vehicle',detailParsers,existing,undefined,queue)
 }

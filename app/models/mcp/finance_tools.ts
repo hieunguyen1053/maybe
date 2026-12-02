@@ -1,8 +1,11 @@
 import { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
-import { familyToday, InputError, date, first, rows } from '../application_record'
+import { familyToday, InputError, date, first } from '../application_record'
 import { queryEntries } from '../ledger'
-import type { Category, Entry } from '../ledger'
+import { incomeStatementForPeriod, type CategoryPeriodTotal } from '../income_statement'
+import { familyIncomeStats } from '../income_statement/family_stats'
+import type { IncomeAmount } from '../income_statement/totals'
+import { accountableTypeNames } from '../account/accountable'
 import type { FinanceCompute } from '../../services/finance_compute'
 import { periodStart } from '../period'
 import { formatMoney, Money } from '../../../lib/money'
@@ -25,7 +28,7 @@ const accountsOutputSchema = z.object({
   accounts: z.array(z.object({
     name: z.string(), balance: z.string(), currency: z.string(), balance_formatted: z.string(),
     classification: z.enum(['asset', 'liability']), type: z.string(), start_date: z.string(),
-    status: z.enum(['active', 'draft', 'inactive']), historical_balances: timeSeriesSchema,
+    status: z.enum(['active','draft','disabled','pending_deletion']), historical_balances: timeSeriesSchema,
   })),
 })
 const balanceSheetOutputSchema = z.object({
@@ -50,12 +53,6 @@ const incomeStatementOutputSchema = z.object({
 })
 
 type ToolResult = Record<string, unknown>
-type IncomeEntry = Pick<Entry, 'id' | 'date' | 'amount' | 'currency' | 'category_id' | 'transfer_id' | 'kind' | 'transaction_kind' | 'excluded'> & {
-  account_type: string
-  status: string
-}
-type MonthlyTotals = { income: InstanceType<typeof Money>; expense: InstanceType<typeof Money> }
-
 function structured<T extends ToolResult>(value: T) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(value) }], structuredContent: value }
 }
@@ -72,7 +69,13 @@ async function toolCall<T extends ToolResult>(name: string, action: () => Promis
   }
 }
 
-export function registerFinanceTools(server: McpServer, db: D1Database, compute: DurableObjectStub<FinanceCompute>) {
+export function registerFinanceTools(server:McpServer,db:D1Database,compute:DurableObjectStub<FinanceCompute>,familyId:string) {
+  const householdCall = <T extends ToolResult>(name:string,action:()=>Promise<T>)=>toolCall(name,async()=>{
+    const value = await action()
+    if (!await first(db,'SELECT id FROM family_preferences WHERE id=1 AND family_id=?',familyId))
+      throw new InputError('This household is no longer available.',404)
+    return value
+  })
   server.registerTool('get_transactions', {
     title: 'Search transactions',
     description: 'Search household transactions and transfers with optional date, account, category, merchant, tag, amount, and text filters. Results are ordered by date and paginated 50 at a time.',
@@ -90,7 +93,7 @@ export function registerFinanceTools(server: McpServer, db: D1Database, compute:
     }),
     outputSchema: transactionOutputSchema,
     annotations: toolAnnotations,
-  }, async (args) => toolCall('get_transactions', async () => {
+  }, async (args) => householdCall('get_transactions', async () => {
     const startDate = args.start_date === undefined ? undefined : date(args.start_date)
     const endDate = args.end_date === undefined ? undefined : date(args.end_date)
     if (startDate && endDate && startDate > endDate) throw new InputError('Start date must be on or before end date.')
@@ -106,7 +109,7 @@ export function registerFinanceTools(server: McpServer, db: D1Database, compute:
     const results = await queryEntries(db, query, {
       accounts: args.accounts ?? [], categories: args.categories ?? [],
       merchants: args.merchants ?? [], tags: args.tags ?? [],
-    }, false, { web: true, order: args.order })
+    }, false, { web:true,order:args.order,familyId })
     return {
       transactions: results.entries.map((entry) => {
         const amountValue = new Money(entry.amount).abs()
@@ -116,7 +119,7 @@ export function registerFinanceTools(server: McpServer, db: D1Database, compute:
           formatted_amount: formatMoney(amountValue, entry.currency),
           classification: new Money(entry.amount).isNegative() ? 'income' as const : 'expense' as const,
           account: entry.account_name, category: entry.category_name, merchant: entry.merchant_name,
-          tags: tags.map((tag) => tag.name), is_transfer: Boolean(entry.transfer_id),
+          tags: tags.map((tag) => tag.name), is_transfer: ['funds_movement','cc_payment','loan_payment'].includes(entry.transaction_kind),
         }
       }),
       total_results: results.pagination.total_count, page: results.pagination.page, page_size: 50,
@@ -130,27 +133,19 @@ export function registerFinanceTools(server: McpServer, db: D1Database, compute:
     title: 'Get accounts',
     description: 'List household accounts with current balances and monthly balance history for up to five years.',
     inputSchema: z.object({}), outputSchema: accountsOutputSchema, annotations: toolAnnotations,
-  }, async () => toolCall('get_accounts', async () => {
-    const asOfDate = await familyToday(db)
-    const oldestDate = periodStart(asOfDate, 'last_5_years')
-    const report = await compute.reportWithHistory(oldestDate)
-    const histories = new Map<string, { date: string; balance: string }[]>()
-    for (const account of report.accounts) histories.set(account.id, [])
-    for (const point of report.history ?? []) {
-      for (const account of point.accounts) histories.get(account.id)?.push({ date: point.date, balance: account.balance })
-    }
+  }, async () => householdCall('get_accounts', async () => {
+    const {asOfDate,accounts,histories} = await compute.accountMonthlyHistories()
     return {
       as_of_date: asOfDate,
-      accounts: report.accounts.map((account) => {
-        const startDate = account.opening_date < oldestDate ? oldestDate : account.opening_date
-        const points = (histories.get(account.id) ?? []).filter((point) => point.date >= startDate)
+      accounts: accounts.map((account) => {
+        const history = histories[account.id]
         return {
           name: account.name, balance: account.balance, currency: account.currency,
           balance_formatted: formatMoney(account.balance, account.currency), classification: account.classification,
-          type: account.type, start_date: account.opening_date, status: account.status==='active'?'active' as const:account.status==='draft'?'draft' as const:'inactive' as const,
+          type:accountableTypeNames[account.type],start_date:history.startDate,status:account.status,
           historical_balances: {
-            start_date: points[0]?.date ?? asOfDate, end_date: asOfDate, interval: '1 month',
-            values: points.map((point) => formatMoney(point.balance, account.currency)),
+            start_date:history.historyStart,end_date:asOfDate,interval:'1 month',
+            values:history.values.map((balance)=>formatMoney(balance,account.currency)),
           },
         }
       }),
@@ -161,26 +156,32 @@ export function registerFinanceTools(server: McpServer, db: D1Database, compute:
     title: 'Get balance sheet',
     description: 'Get current household net worth, assets, liabilities, five-year monthly history, and debt-to-asset ratio.',
     inputSchema: z.object({}), outputSchema: balanceSheetOutputSchema, annotations: toolAnnotations,
-  }, async () => toolCall('get_balance_sheet', async () => {
+  }, async () => householdCall('get_balance_sheet', async () => {
     const asOfDate = await familyToday(db)
     const fiveYearsAgo = periodStart(asOfDate, 'last_5_years')
-    const oldest = await first<{ date: string | null }>(db, 'SELECT MIN(date) AS date FROM ledger')
-    const oldestDate = oldest?.date && oldest.date > fiveYearsAgo ? oldest.date : fiveYearsAgo
-    const report = await compute.reportWithHistory(oldestDate)
+    const oldest = await first<{date:string|null}>(db,`SELECT MIN(e.date) AS date FROM entries e
+      JOIN accounts a ON a.id=e.account_id LEFT JOIN imports i ON i.id=e.import_id
+      LEFT JOIN imports ai ON ai.id=a.import_id
+      WHERE a.family_id=? AND (e.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert'))
+      AND (a.import_id IS NULL OR ai.status='complete' OR (ai.status='failed' AND ai.failure_kind='revert'))`,familyId)
+    const firstDate = oldest?.date??asOfDate
+    const oldestDate = firstDate>asOfDate?asOfDate:firstDate>fiveYearsAgo?firstDate:fiveYearsAgo
+    const report = await compute.reportWithHistory(oldestDate,asOfDate)
     const { currency } = report
-    const points = report.history ?? []
-    const series = (value: (point: NonNullable<DashboardHistory>[number]) => string) => ({
-      start_date: points[0]?.date ?? asOfDate, end_date: asOfDate, interval: '1 month',
-      values: points.map((point) => formatMoney(value(point), currency)),
+    const points = oldestDate<asOfDate?(report.history??[]):[]
+    const series = (key:'net'|'assets'|'liabilities',classification?:'asset'|'liability') => ({
+      start_date:oldestDate,end_date:asOfDate,interval:'1 month',
+      values:report.accounts.some((account)=>!classification||account.classification===classification)
+        ? points.map((point)=>formatMoney(point[key],currency)):[],
     })
     const ratio = new Money(report.assets).isZero()
       ? (new Money(report.liabilities).isZero() ? '0%' : 'N/A')
       : new Money(report.liabilities).div(report.assets).times(100).toFixed(0) + '%'
     return {
       as_of_date: asOfDate, oldest_account_start_date: oldest?.date ?? asOfDate, currency,
-      net_worth: { current: formatMoney(report.net, currency), monthly_history: series((point) => point.net) },
-      assets: { current: formatMoney(report.assets, currency), monthly_history: series((point) => point.assets) },
-      liabilities: { current: formatMoney(report.liabilities, currency), monthly_history: series((point) => point.liabilities) },
+      net_worth: { current: formatMoney(report.net, currency), monthly_history: series('net') },
+      assets: { current: formatMoney(report.assets, currency), monthly_history: series('assets','asset') },
+      liabilities: { current: formatMoney(report.liabilities, currency), monthly_history: series('liabilities','liability') },
       insights: { debt_to_asset_ratio: ratio },
     }
   }))
@@ -194,115 +195,37 @@ export function registerFinanceTools(server: McpServer, db: D1Database, compute:
     }),
     outputSchema: incomeStatementOutputSchema,
     annotations: toolAnnotations,
-  }, async (args) => toolCall('get_income_statement', async () => getIncomeStatement(db, args.start_date, args.end_date)))
+  }, async (args) => householdCall('get_income_statement', async () => getIncomeStatement(db,args.start_date,args.end_date)))
 }
 
-type DashboardHistory = NonNullable<Awaited<ReturnType<FinanceCompute['reportWithHistory']>>['history']>
-
-async function getIncomeStatement(db: D1Database, startInput: string, endInput: string) {
+async function getIncomeStatement(db:D1Database,startInput:string,endInput:string) {
   const startDate = date(startInput)
   const endDate = date(endInput)
-  if (startDate > endDate) throw new InputError('Start date must be on or before end date.')
-  const asOfDate = await familyToday(db)
-  const [entries, rates, categories, preference] = await Promise.all([
-    incomeEntries(db, asOfDate),
-    rows<{ from_currency: string; to_currency: string; date: string; rate: string }>(db, 'SELECT * FROM market_rates WHERE date <= ?', asOfDate),
-    rows<Category>(db, 'SELECT * FROM categories ORDER BY name COLLATE NOCASE'),
-    first<{ currency: string }>(db, 'SELECT currency FROM family_preferences WHERE id=1'),
+  if (startDate>endDate) throw new InputError('Start date must be on or before end date.')
+  const [{currency,income,expenses},stats] = await Promise.all([
+    incomeStatementForPeriod(db,startDate,endDate),familyIncomeStats(db),
   ])
-  const currency = preference?.currency ?? 'VND'
-  const ratesByKey = new Map(rates.map((rate) => [`${rate.from_currency}:${rate.to_currency}:${rate.date}`, rate.rate]))
-  const periodTotals: Record<'income' | 'expense', InstanceType<typeof Money>> = { income: new Money(0), expense: new Money(0) }
-  const categoryTotals: Record<'income' | 'expense', Map<string, InstanceType<typeof Money>>> = {
-    income: new Map(), expense: new Map(),
-  }
-  const monthly = new Map<string, MonthlyTotals>()
-  const incomeMonths = new Set<string>()
-  const expenseMonths = new Set<string>()
-
-  for (const entry of entries) {
-    if (!['transaction','transfer'].includes(entry.kind) || ['funds_movement','cc_payment','one_time'].includes(entry.transaction_kind) ||
-      entry.excluded || !['active','draft'].includes(entry.status)) continue
-    const amount = new Money(entry.amount)
-    const kind = amount.isNegative() ? 'income' : 'expense'
-    const converted = amount.times(ratesByKey.get(`${entry.currency}:${currency}:${entry.date}`) ?? 1).abs()
-    const month = monthly.get(entry.date.slice(0, 7)) ?? { income: new Money(0), expense: new Money(0) }
-    month[kind] = month[kind].plus(converted)
-    monthly.set(entry.date.slice(0, 7), month)
-    if (kind === 'income') incomeMonths.add(entry.date.slice(0, 7))
-    else expenseMonths.add(entry.date.slice(0, 7))
-
-    if (entry.date < startDate || entry.date > endDate) continue
-    periodTotals[kind] = periodTotals[kind].plus(converted)
-    const categoryId = entry.category_id ?? '__uncategorized__'
-    const previous = categoryTotals[kind].get(categoryId) ?? new Money(0)
-    categoryTotals[kind].set(categoryId, previous.plus(converted))
-  }
-
-  const incomeTotal = periodTotals.income
-  const expenseTotal = periodTotals.expense
-  const netIncome = incomeTotal.minus(expenseTotal)
-  const monthlyIncomes = [...incomeMonths].map((month) => monthly.get(month)!.income)
-  const monthlyExpenses = [...expenseMonths].map((month) => monthly.get(month)!.expense)
-  const savingsRate = incomeTotal.isZero() ? new Money(0) : netIncome.div(incomeTotal).times(100)
+  const netIncome = income.total.minus(expenses.total)
+  const savingsRate = income.total.isZero()?new Money(0):netIncome.div(income.total).times(100)
   return {
-    currency, period: { start_date: startDate, end_date: endDate },
-    income: { total: formatMoney(incomeTotal, currency), by_category: toCategoryTotals(categories, categoryTotals.income, incomeTotal, currency) },
-    expense: { total: formatMoney(expenseTotal, currency), by_category: toCategoryTotals(categories, categoryTotals.expense, expenseTotal, currency) },
-    insights: {
-      net_income: formatMoney(netIncome, currency), savings_rate: savingsRate.toFixed(0) + '%',
-      median_monthly_income: formatMoney(median(monthlyIncomes), currency),
-      median_monthly_expenses: formatMoney(median(monthlyExpenses), currency),
-      avg_monthly_expenses: formatMoney(average(monthlyExpenses), currency),
+    currency,period:{start_date:startDate,end_date:endDate},
+    income:{total:formatMoney(income.total,currency),by_category:toCategoryTotals(income.categories,income.total,currency)},
+    expense:{total:formatMoney(expenses.total,currency),by_category:toCategoryTotals(expenses.categories,expenses.total,currency)},
+    insights:{
+      net_income:formatMoney(netIncome,currency),savings_rate:savingsRate.toDecimalPlaces(2).toFixed()+'%',
+      median_monthly_income:formatMoney(stats.income?.median??'0',currency),
+      median_monthly_expenses:formatMoney(stats.expense?.median??'0',currency),
+      avg_monthly_expenses:formatMoney(stats.expense?.average??'0',currency),
     },
   }
 }
 
-async function incomeEntries(db: D1Database, endDate: string) {
-  const result: IncomeEntry[] = []
-  let cursor = ''
-  for (;;) {
-    const batch = await rows<IncomeEntry>(db, `SELECT e.id,e.date,e.amount,e.currency,e.category_id,e.transfer_id,e.kind,e.transaction_kind,e.excluded,
-      a.type AS account_type,a.status FROM ledger e JOIN visible_accounts a ON a.id=e.account_id
-      WHERE e.id>? AND e.date<=? AND e.kind IN ('transaction','transfer') ORDER BY e.id LIMIT 1500`, cursor, endDate)
-    result.push(...batch)
-    if (batch.length < 1500) return result
-    cursor = batch[batch.length - 1].id
+function toCategoryTotals(categories:CategoryPeriodTotal[],total:IncomeAmount,currency:string) {
+  function formatted({name,amount}:CategoryPeriodTotal) {
+    const weight = total.isZero()?new Money(0):amount.div(total).times(100)
+    return {name,total:formatMoney(amount,currency),percentage_of_total:weight.toFixed(1)+'%'}
   }
-}
-
-function toCategoryTotals(categories: Category[], totals: Map<string, InstanceType<typeof Money>>, total: InstanceType<typeof Money>, currency: string) {
-  const roots = categories.filter((category) => category.parent_id === null).map((category) => {
-    const children = categories.filter((item) => item.parent_id === category.id)
-    const childTotals = children.map((item) => ({ category: item, total: totals.get(item.id) ?? new Money(0) }))
-    const rootTotal = (totals.get(category.id) ?? new Money(0)).plus(childTotals.reduce((sum, item) => sum.plus(item.total), new Money(0)))
-    return {
-      name: category.name, total: rootTotal,
-      percentage_of_total: percent(rootTotal, total),
-      subcategory_totals: childTotals.map((item) => ({
-        name: item.category.name, total: formatMoney(item.total, currency), percentage_of_total: percent(item.total, total),
-      })),
-    }
-  })
-  const uncategorized = totals.get('__uncategorized__') ?? new Money(0)
-  roots.push({ name: 'Uncategorized', total: uncategorized, percentage_of_total: percent(uncategorized, total), subcategory_totals: [] })
-  return roots.sort((a, b) => b.total.comparedTo(a.total) || a.name.localeCompare(b.name)).map((item) => ({
-    name: item.name, total: formatMoney(item.total, currency), percentage_of_total: item.percentage_of_total,
-    subcategory_totals: item.subcategory_totals,
+  return categories.toSorted((a,b)=>b.amount.comparedTo(a.amount)||a.name.localeCompare(b.name)).map((category)=>({
+    ...formatted(category),subcategory_totals:category.children.map(formatted),
   }))
-}
-
-function percent(value: InstanceType<typeof Money>, total: InstanceType<typeof Money>) {
-  return (total.isZero() ? new Money(0) : value.div(total).times(100)).toFixed(1) + '%'
-}
-
-function median(values: InstanceType<typeof Money>[]) {
-  if (!values.length) return new Money(0)
-  const ordered = [...values].sort((a, b) => a.comparedTo(b))
-  const middle = Math.floor(ordered.length / 2)
-  return ordered.length % 2 ? ordered[middle] : ordered[middle - 1].plus(ordered[middle]).div(2)
-}
-
-function average(values: InstanceType<typeof Money>[]) {
-  return values.length ? values.reduce((sum, value) => sum.plus(value), new Money(0)).div(values.length) : new Money(0)
 }

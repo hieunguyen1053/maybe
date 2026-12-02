@@ -1,5 +1,6 @@
 import { Buttonish, TurboFrame } from '../../components/DS/buttonish'
 import type { AccountBalance } from '../../services/finance_compute'
+import { holdingMarketDataPath } from '../../models/holding'
 import { currencyData, formatMoney, Money } from '../../../lib/money'
 import { ProgressCircle } from '../shared/_progress_circle'
 import { HoldingRow } from './_holding'
@@ -17,7 +18,10 @@ export function HoldingsIndex({ account, positions, averageCosts }: {
     <div class="bg-container space-y-4 p-5 rounded-xl shadow-border-xs">
       <div class="flex items-center justify-between">
         <h2 class="font-medium text-lg">Holdings</h2>
-        <Buttonish id={`new_trade_account_${account.id}`} href={`/trades/new?account_id=${account.id}`} frame="modal" variant="secondary" icon="plus">New transaction</Buttonish>
+        <div class="flex flex-wrap justify-end items-center gap-2">
+          <Buttonish href={holdingMarketDataPath(account.id)} frame="_top" variant="outline">Market data</Buttonish>
+          <Buttonish id={`new_trade_account_${account.id}`} href={`/trades/new?account_id=${account.id}`} frame="modal" variant="secondary" icon="plus">New transaction</Buttonish>
+        </div>
       </div>
       <div class="bg-container-inset rounded-xl p-1">
         <div class="grid grid-cols-12 items-center uppercase text-xs font-medium text-secondary px-4 py-2 gap-x-1">

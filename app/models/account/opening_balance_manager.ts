@@ -1,7 +1,7 @@
 import type { Entry } from '../ledger'
 import { shiftDate } from '../period'
 
-export function resolveOpeningBalance(entries: Entry[], fallbackDate: string) {
+export function resolveOpeningBalance(entries: readonly Pick<Entry,'valuation_type'|'kind'|'date'|'amount'>[], fallbackDate: string) {
   const anchor = entries.find((entry) => entry.valuation_type === 'opening_anchor')
   if (anchor) return { date: anchor.date, amount: anchor.amount }
 

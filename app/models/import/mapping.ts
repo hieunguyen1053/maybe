@@ -38,7 +38,9 @@ export function mappingPatch(field: MappingField, key: string, value: string): M
 }
 
 export function importTags(raw?: string) {
-  return raw?.trim() ? raw.split('|').map((tag) => tag.trim()).filter(Boolean) : ['']
+  if (!raw?.trim()) return ['']
+  const values = raw.replace(/\|+$/,'')
+  return values ? values.split('|').map((tag)=>tag.trim()) : []
 }
 
 const accountTypeOptions = Object.entries(accountTypes).map(([value,label]) => ({ value,label,canonical:label.replaceAll(' ','') }))
@@ -60,7 +62,7 @@ export function importMappingSteps(record: ImportRow, catalog: ImportMappingCata
       : models.map(({id,name}) => ({ value:id,label:name }))
     const rows = (catalog.values[field] ?? []).map((key) => {
       const canCreate = Boolean(key && definition.mappable)
-      const existing = key ? models.find(({ name }) => name.toLowerCase() === key.toLowerCase()) : undefined
+      const existing = key ? models.find(({name})=>name===key) : undefined
       const stored = mappedResource(choices,field,key)
       const value = stored === undefined ? existing?.id ?? (canCreate ? '__new__' : '') : normalizeMappingChoice(field,stored)
       const valid = value === '' ? !required : value === '__new__' ? canCreate : options.some((option) => option.value === value)

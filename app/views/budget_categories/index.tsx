@@ -1,8 +1,9 @@
 import { Buttonish, Icon } from '../../components/DS/buttonish'
 import { currencyData, formatMoney } from '../../../lib/money'
-import { budgetMonthName, budgetParam, uncategorizedBudgetCategoryId, type Budget } from '../../models/budget'
+import { budgetParam, uncategorizedBudgetCategoryId, type Budget } from '../../models/budget'
 import { allocationSummary, maxBudgetAllocation, type BudgetCategory } from '../../models/budget_category'
 import { BudgetCategoryForm } from './_budget_category_form'
+import { NoBudgetCategories } from './_no_categories'
 
 type Summary = ReturnType<typeof allocationSummary>
 export type CategoryEstimates = Map<string,{median:string;average:string}>
@@ -37,7 +38,7 @@ export function UnallocatedBudget({budget,summary,average,currency}: {budget:Bud
       <span class="block text-secondary">{formatMoney(average,currency,{precision:0})}/m avg</span></label>
     <div class="ml-auto form-field w-[120px]"><div class="flex items-center">
       <span class="text-subdued text-sm mr-2">{code.symbol}</span><input id="uncategorized" disabled
-        class="form-field__input text-right" value={summary.remaining.isNegative()?'0':summary.remaining.toFixed(code.default_precision)} />
+        class="form-field__input text-right" value={summary.remaining.isNegative()?'0':summary.remaining.toFixed()} />
     </div></div>
   </div>
 }
@@ -49,32 +50,31 @@ export function ConfirmAllocation({budget,summary,path}: {budget:Budget;summary:
   </div>
 }
 
-export function BudgetAllocationWizard({budget,categories,estimates,currency,error}: {
-  budget:Budget;categories:BudgetCategory[];estimates:CategoryEstimates;currency:string;error?:{id:string;message:string}
+export function BudgetAllocationWizard({budget,categories,hasCategories,summary,estimates,currency,error}: {
+  budget:Budget;categories:BudgetCategory[];hasCategories:boolean;summary:Summary;estimates:CategoryEstimates;currency:string;error?:{id:string;message:string}
 }) {
   const path = '/budgets/'+budgetParam(budget.month)
-  const summary = allocationSummary(budget,categories)
   const roots = categories.filter((category)=>!category.parent_id)
   const renderForm = (category:BudgetCategory)=><BudgetCategoryForm budget={budget} category={category} path={path}
     median={estimates.get(category.id)?.median??'0'} max={maxBudgetAllocation(category,categories)}
     error={category.allocationId===error?.id?error.message:undefined} />
-  return <div class="mx-auto max-w-lg space-y-5">
-    <nav class="flex items-center justify-between gap-3 text-sm"><a href={`${path}/edit`} class="link">Back</a>
-      <p class="font-medium">{budgetMonthName(budget.month)}</p><a href={path} class="link">Cancel</a></nav>
-    <header class="text-center space-y-2"><h1 class="text-3xl font-medium">Edit your category budgets</h1>
-      <p class="text-sm text-secondary">Adjust category budgets to set spending limits. Unallocated funds will be automatically assigned as uncategorized.</p></header>
-    <div class="max-w-md mx-auto space-y-4">
-      {!roots.length ? <div class="py-8 text-center text-sm text-secondary">No categories yet. <a class="link" href="/categories">Edit categories</a></div> : <>
+  return <div class="space-y-6">
+    <header class="text-center space-y-2"><h1 class="text-3xl text-primary font-medium">Edit your category budgets</h1>
+      <p class="text-sm text-secondary max-w-md mx-auto">Adjust category budgets to set spending limits. Unallocated funds will be automatically assigned as uncategorized.</p></header>
+    <div class="max-w-lg mx-auto">
+      {!hasCategories ? <div class="bg-container shadow-border-xs rounded-lg p-4"><NoBudgetCategories /></div> : <div class="max-w-md mx-auto">
         <BudgetAllocationProgress budget={budget} summary={summary} />
-        {roots.map((root)=><div class="space-y-4">
-          {renderForm(root)}
-          {categories.filter((category)=>category.parent_id===root.id).map((category)=><div class="w-full flex items-start gap-4 pt-1">
-            <div class="ml-4 text-subdued"><Icon name="corner-down-right" color="current" /></div>{renderForm(category)}
+        <div class="space-y-4 mb-4">
+          {roots.map((root)=><div class="space-y-4">
+            {renderForm(root)}
+            {categories.filter((category)=>category.parent_id===root.id).map((category)=><div class="w-full flex items-center gap-4">
+              <div class="ml-4 text-subdued"><Icon name="corner-down-right" color="current" /></div>{renderForm(category)}
+            </div>)}
           </div>)}
-        </div>)}
-        <UnallocatedBudget budget={budget} summary={summary} currency={currency} average={estimates.get(uncategorizedBudgetCategoryId)?.average??'0'} />
+          <UnallocatedBudget budget={budget} summary={summary} currency={currency} average={estimates.get(uncategorizedBudgetCategoryId)?.average??'0'} />
+        </div>
         <ConfirmAllocation budget={budget} path={path} summary={summary} />
-      </>}
+      </div>}
     </div>
   </div>
 }

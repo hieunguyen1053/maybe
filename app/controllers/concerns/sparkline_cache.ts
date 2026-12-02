@@ -1,10 +1,10 @@
 import { defaultTimeZone, first } from '../../models/application_record'
 import type { AppContext } from '../application_controller'
 
-type Revision = { revision:number; updated_at:string|null; family_id:string; currency:string; timezone:string }
+type Revision = { revision:number; updated_at:string|null; family_id:string; currency:string; timezone:string; locale:string }
 
 async function chartRevision(c: AppContext) {
-  const state = (await first<Revision>(c.env.DB,`SELECT l.revision,l.updated_at,f.family_id,f.currency,f.timezone
+  const state = (await first<Revision>(c.env.DB,`SELECT l.revision,l.updated_at,f.family_id,f.currency,f.timezone,f.locale
     FROM ledger_revision l CROSS JOIN family_preferences f WHERE l.id=1 AND f.id=1`))!
   const timeZone = state.timezone || defaultTimeZone
   const formatter = new Intl.DateTimeFormat('en-CA',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'})
@@ -14,7 +14,7 @@ async function chartRevision(c: AppContext) {
   }
   const now = Date.now()
   const day = calendarDay(now)
-  const version = JSON.stringify([state.family_id,state.revision,state.updated_at,state.currency,timeZone,day])
+  const version = JSON.stringify([state.family_id,state.revision,state.updated_at,state.currency,timeZone,state.locale,day])
   return { ...state, version, day, now, calendarDay }
 }
 
@@ -35,7 +35,7 @@ function modifiedTime(state: Awaited<ReturnType<typeof chartRevision>>) {
 
 export async function cachedSparkline(c:AppContext,key:string,render:(state:Revision)=>Promise<string>) {
   const state = await chartRevision(c)
-  const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['sparkline-v1',key,state.version])))
+  const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['sparkline-v2',key,state.version])))
   const etag = `W/"${Array.from(new Uint8Array(digest),(byte)=>byte.toString(16).padStart(2,'0')).join('')}"`
   const modified = modifiedTime(state)
   const ifNoneMatch = c.req.header('If-None-Match')

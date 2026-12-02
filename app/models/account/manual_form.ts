@@ -1,12 +1,14 @@
-import { decimal, Money } from '../../../lib/money'
-import { familyCurrency, familyTimeZone, InputError, optional, sql, today, touchLedger } from '../application_record'
-import { accountInput, accountLockStatement, currentBalanceStatements, insertAccount, openingAnchorStatement, valuationStatements, type Account } from '../ledger'
+import { decimal } from '../../../lib/money'
+import { familyCurrency, familyTimeZone, InputError, optional, sql, touchLedger } from '../application_record'
+import { accountInput, accountLockStatement, currentBalanceStatements, insertAccount, openingAnchorStatement, type Account } from '../ledger'
+import { commitAccountWrites } from '../sync'
+import type { JobQueue } from '../../jobs/dispatch'
 
 export type ExistingManualAccount = { account: Account; currentBalance: string }
 export type ManualAccountType = Exclude<Account['type'],'property'>
 
 export async function saveManualAccount(db: D1Database, input:Record<string,unknown>, type:ManualAccountType,
-  detailParsers:Record<string,(value:string)=>string|null>, existing?:ExistingManualAccount, subtypes?:string[]) {
+  detailParsers:Record<string,(value:string)=>string|null>, existing?:ExistingManualAccount, subtypes?:string[], queue?:JobQueue) {
   const account = existing?.account
   if (input.accountable_id && input.accountable_id !== account?.accountable_id) throw new InputError('Account details not found.',404)
   const timeZone = await familyTimeZone(db)
@@ -43,10 +45,9 @@ export async function saveManualAccount(db: D1Database, input:Record<string,unkn
       JSON.stringify({...detailUpdates,locked_attributes:detailLocks}),now,now,id))
   }
   if (lockFields.length) statements.push(accountLockStatement(db,id,lockFields,account?.locked_attributes))
-  if (balance !== undefined) {
-    if (existing) statements.push(...await currentBalanceStatements(db,existing.account,existing.currentBalance,balance,timeZone))
-    else if (!new Money(balance).eq(original)) statements.push(...valuationStatements(db,{id,type,currency:data.currency},today(timeZone),balance))
-  }
-  await db.batch([...statements,touchLedger(db)])
+  if (existing && balance !== undefined)
+    statements.push(...await currentBalanceStatements(db,existing.account,existing.currentBalance,balance,timeZone))
+  const accountIds = !existing || balance!==undefined ? [id] : []
+  await commitAccountWrites(db,[...statements,touchLedger(db)],accountIds,queue)
   return id
 }

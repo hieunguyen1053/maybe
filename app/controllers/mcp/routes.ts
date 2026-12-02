@@ -9,7 +9,7 @@ export const mcp = new Hono<Environment>()
 mcp.use('/mcp', apiKeyAuth)
 mcp.all('/mcp', async (c) => {
   const server = new McpServer({ name: 'iFinance', version: '0.1.0' })
-  registerFinanceTools(server, c.env.DB, c.env.COMPUTE.getByName('report'))
+  registerFinanceTools(server,c.env.DB,c.env.COMPUTE.getByName('report'),c.get('apiFamilyId'))
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,

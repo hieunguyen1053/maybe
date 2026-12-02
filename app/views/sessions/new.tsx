@@ -1,4 +1,5 @@
 import { Brand, Document, Notice } from '../layouts/application'
+import { Footer } from '../layouts/shared/_footer'
 
 export function Login({ message, next, nonce }: { message?: string; next?: string; nonce?: string }) {
   return <Document title="Sign in to your account" nonce={nonce}>
@@ -24,11 +25,7 @@ export function Login({ message, next, nonce }: { message?: string; next?: strin
           </form>
         </div>
       </div>
-      <footer class="p-6"><div class="space-y-2 text-center text-xs text-secondary">
-        <p>© {new Date().getFullYear()}, iFinance</p>
-        <div class="flex justify-center items-center gap-2"><a href="/privacy" class="text-secondary" target="_blank">Privacy Policy</a><span>•</span>
-          <a href="/terms" class="text-secondary" target="_blank">Terms of Service</a></div>
-      </div></footer>
+      <Footer />
     </div></div>
   </Document>
 }

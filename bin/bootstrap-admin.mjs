@@ -50,7 +50,8 @@ const digest = await hashPassword(password)
 const dir = mkdtempSync(resolve(tmpdir(), 'ifinance-admin-'))
 try {
   const file = resolve(dir, 'admin.sql')
-  writeFileSync(file, `INSERT INTO users (id, email, name, password_hash, role) VALUES (${[randomUUID(), email, name, digest, 'owner'].map(quote).join(', ')});\n`, { mode: 0o600 })
+  writeFileSync(file, `INSERT INTO family_preferences(id,family_id) VALUES (1,${quote(randomUUID())}) ON CONFLICT(id) DO NOTHING;
+INSERT INTO users (id, email, name, password_hash, role) VALUES (${[randomUUID(), email, name, digest, 'owner'].map(quote).join(', ')});\n`, { mode: 0o600 })
   const run = spawnSync('node', [
     'node_modules/wrangler/bin/wrangler.js', 'd1', 'execute', 'DB', destination, '--file', file, '--json', ...(state ? ['--persist-to', state] : []),
   ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })

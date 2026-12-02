@@ -1,11 +1,11 @@
 import { formatMoney, Money } from '../../../lib/money'
 import type { Budget } from '../../models/budget'
-import type { Dashboard } from '../../services/finance_compute'
+import type { IncomeStatementPeriod } from '../../models/income_statement'
 
-export function BudgetedSummary({budget,report}:{budget:Budget;report:Dashboard}) {
+export function BudgetedSummary({budget,actuals}:{budget:Budget;actuals:IncomeStatementPeriod}) {
   const sections = [
-    {title:'Expected income',expected:budget.expected_income,actual:report.income,verb:'earned',fill:'bg-green-500',overFill:'bg-green-500',overText:'text-green-500'},
-    {title:'Budgeted',expected:budget.budgeted_spending,actual:report.expenses,verb:'spent',fill:'bg-inverse',overFill:'bg-destructive',overText:'text-destructive'},
+    {title:'Expected income',expected:budget.expected_income,actual:actuals.income.total,verb:'earned',fill:'bg-green-500',overFill:'bg-green-500',overText:'text-green-500'},
+    {title:'Budgeted',expected:budget.budgeted_spending,actual:actuals.expenses.total,verb:'spent',fill:'bg-inverse',overFill:'bg-destructive',overText:'text-destructive'},
   ]
   return <div class="bg-container rounded-xl shadow-border-xs">
     {sections.map(({title,expected,actual,verb,fill,overFill,overText})=>{
@@ -15,7 +15,7 @@ export function BudgetedSummary({budget,report}:{budget:Budget;report:Dashboard}
         <p class="text-sm text-secondary">{formatMoney(actual,budget.currency)} {verb}</p>
       </section>
       const target = new Money(expected)
-      const value = new Money(actual)
+      const value = actual
       const remaining = target.minus(value)
       const over = remaining.isNegative()
       const divisor = over && verb==='spent' ? value : target

@@ -31,8 +31,8 @@ transferMatchRoutes.post('/transactions/:id/transfer_match', async (c) => {
   const target = data['transfer_match[target_account_id]']
   const match = data['transfer_match[matched_entry_id]']
   try {
-    if (method === 'new') await createTransferMatch(c.env.DB, entry, target)
-    else await matchTransfer(c.env.DB, entry, match)
+    if (method === 'new') await createTransferMatch(c.env.DB,entry,target,c.env.JOBS)
+    else await matchTransfer(c.env.DB,entry,match,c.env.JOBS)
   } catch (error) {
     if (!(error instanceof InputError) || ![409,422].includes(error.status) || c.req.header('Accept')?.includes('application/json')) throw error
     return showMatcher(c, id, { method:typeof method === 'string' ? method : undefined,

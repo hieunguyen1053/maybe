@@ -72,7 +72,7 @@ propertyRoutes.on(['PATCH','PUT','POST'],'/properties/:id/update_balances',async
   const raw = data['account[balance]'] ?? data.balance
   try {
     const amount = decimal(raw===''?'0':raw,'Estimated market value').toFixed()
-    await updateCurrentBalance(c.env.DB,account.id,await currentBalance(c,account),amount)
+    await updateCurrentBalance(c.env.DB,account.id,await currentBalance(c,account),amount,c.env.JOBS)
     if (account.status!=='active') return redirect(c,`/properties/${account.id}/address`)
     return render(c,propertyFormTitle,<PropertyBalanceForm account={account} balance={amount} notice="Balance updated successfully." />,200,{frame:'modal'})
   } catch (error) {

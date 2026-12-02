@@ -4,7 +4,7 @@ import { entriesByDate } from '../../helpers/entries_helper'
 import { transactionCalendarDayId, type transactionCalendar } from '../../models/transaction/calendar'
 import type { queryEntries } from '../../models/ledger'
 import { transactionPageParams, type TransactionPage } from '../../models/transaction/search_params'
-import { displayLongDate } from '../layouts/application'
+import { displayLongDate } from '../../helpers/languages_helper'
 import { TransactionDayGroup, TransactionTableHeader } from './_table'
 
 type Results = Awaited<ReturnType<typeof queryEntries>>
@@ -51,8 +51,8 @@ function calendarMinimumWidth(empty: Totals, dailyTotals: Results['dailyTotals']
   return `max(30rem, calc(${(longest + 2) * weekdays.length}ch + 6rem))`
 }
 
-export function TransactionsCalendar({ calendar, state, currency, dailyTotals }: {
-  calendar: Calendar; state: TransactionPage; currency: string; dailyTotals: Results['dailyTotals']
+export function TransactionsCalendar({ calendar, state, currency, dailyTotals, locale }: {
+  calendar: Calendar; state: TransactionPage; currency: string; dailyTotals: Results['dailyTotals']; locale?:string
 }) {
   const { month, day, today, weeks, previous, next } = calendar
   const monthName = monthFormat.format(new Date(`${calendar.start}T00:00:00Z`))
@@ -81,7 +81,7 @@ export function TransactionsCalendar({ calendar, state, currency, dailyTotals }:
                 selected ? 'bg-blue-50 ring-2 ring-inset ring-blue-500 theme-dark:bg-blue-950/50' : 'hover:bg-surface-hover'}`}>
               <time datetime={date} class={`inline-flex size-5 items-center justify-center rounded-full font-sans text-xs font-medium ${
                 date === today ? 'bg-blue-600 text-white' : 'text-primary'}`}>
-                <span class="sr-only">{date === today && 'Today, '}{displayLongDate(date)}</span>
+                <span class="sr-only">{date === today && 'Today, '}{displayLongDate(date,locale)}</span>
                 <span aria-hidden="true">{Number(date.slice(-2))}</span>
               </time>
               <Amounts totals={dailyTotals?.get(date) ?? empty} />
@@ -93,14 +93,14 @@ export function TransactionsCalendar({ calendar, state, currency, dailyTotals }:
   </section>
 }
 
-export function TransactionCalendarDayPanel({ day, state, results }: { day: string; state: TransactionPage; results: Results }) {
+export function TransactionCalendarDayPanel({ day, state, results, locale }: { day: string; state: TransactionPage; results: Results; locale?:string }) {
   const { entries: items, dailyTotals, totals, pagination } = results
   const entries = entriesByDate(items)[0]?.[1] ?? []
   const pageUrl = (page: number) => calendarUrl(state, day.slice(0, 7), day, String(page)) + dayHash
 
   return <aside id={transactionCalendarDayId} aria-labelledby={dayTitleId} data-ledger-updates-panel="true"
     class="@container/day-panel min-w-0 scroll-mt-3 px-3 pb-5 md:min-h-0 md:overflow-y-auto md:border-l md:border-secondary md:bg-container md:py-4">
-    <TransactionDayGroup date={day} entries={entries} compact titleId={dayTitleId}>
+    <TransactionDayGroup date={day} entries={entries} compact titleId={dayTitleId} locale={locale}>
       <div class="border-b border-secondary px-3 py-2"><Amounts totals={dailyTotals?.get(day) ?? emptyTotals(totals.currency)} prominent /></div>
       {entries.length ? <TransactionTableHeader compact />
         : <p class="p-3 text-sm text-secondary">No transactions for this day</p>}

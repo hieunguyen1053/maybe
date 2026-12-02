@@ -1,6 +1,8 @@
 import { familyToday, first, InputError, rows, sql, today } from './application_record'
 import { monthValue } from './ledger'
 import { Money, optionalDecimal } from '../../lib/money'
+import { familyIncomeStats } from './income_statement/family_stats'
+import { incomeStatementEntries } from './income_statement/totals'
 
 export type Budget = { id:string;month:string;start_date:string;end_date:string;expected_income:string|null;budgeted_spending:string|null;currency:string;initialized:number }
 
@@ -17,7 +19,7 @@ export async function updateBudgetDetails(db:D1Database,budget:Budget,input:{ in
     Number(input.income!==undefined),income,Number(input.spending!==undefined),spending,new Date().toISOString(),budget.id).run()
 }
 
-const months = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec']
+const months = ['january','february','march','april','may','june','july','august','september','october','november','december']
 export const uncategorizedBudgetCategoryId='3b9e8797-e104-5ff0-8114-3c41210d93c6'
 const budgetEntries = `FROM entries e JOIN accounts a ON a.id=e.account_id
   LEFT JOIN imports i ON i.id=e.import_id`
@@ -26,24 +28,23 @@ const publishedBudgetEntries = `a.family_id=(SELECT family_id FROM family_prefer
 const budgetHistory = `${budgetEntries}
   LEFT JOIN market_rates r ON r.date=e.date AND r.from_currency=e.currency
     AND r.to_currency=(SELECT currency FROM family_preferences WHERE id=1)
-  WHERE ${publishedBudgetEntries} AND e.kind IN ('transaction','transfer')
-    AND e.transaction_kind NOT IN ('funds_movement','cc_payment','one_time') AND e.excluded=0`
+  WHERE ${publishedBudgetEntries} AND ${incomeStatementEntries}`
 
 export function budgetParam(month: string) {
-  return months[Number(month.slice(5)) - 1] + '-' + month.slice(0,4)
+  return months[Number(month.slice(5)) - 1].slice(0,3) + '-' + month.slice(0,4)
 }
 
 export function budgetMonth(param: string,currentMonth=today().slice(0,7)) {
-  const match = /^([a-z]{3})-(\d{4})$/.exec(param)
-  const offset = match ? months.indexOf(match[1]) : -1
+  const match = /^([a-z]{3,9})-(\d{4})$/.exec(param.toLowerCase())
+  const offset = match ? months.findIndex((name)=>name===match[1] || name.slice(0,3)===match[1]) : -1
   if (!match || offset < 0) throw new InputError('Budget not found', 404)
   const month = monthValue(`${match[2]}-${String(offset + 1).padStart(2,'0')}`)
   if (month > currentMonth) throw new InputError('Budget not found', 404)
   return month
 }
 
-export function budgetMonthName(month: string) {
-  return new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(month + '-01T00:00:00Z'))
+export function budgetMonthName(month: string, width:'long'|'short'='long') {
+  return new Intl.DateTimeFormat('en', { month:width, year:'numeric', timeZone:'UTC' }).format(new Date(month + '-01T00:00:00Z'))
 }
 
 export function shiftBudgetMonth(month: string, offset: number) {
@@ -86,31 +87,9 @@ export async function ensureBudget(db:D1Database,month:string) {
   ])
 }
 
-export async function budgetEstimates(db: D1Database) {
-  const totals=new Map<string,Partial<Record<'income'|'expense',InstanceType<typeof Money>>>>()
-  let cursor=''
-  for(;;) {
-    const batch=await rows<{id:string;date:string;amount:string;rate:string|null}>(db,`SELECT e.id,e.date,e.amount,r.rate
-      ${budgetHistory} AND e.id>?
-      ORDER BY e.id LIMIT 500`,cursor)
-    for(const entry of batch) {
-      const month=entry.date.slice(0,7),classification=new Money(entry.amount).isNegative()?'income':'expense'
-      const current=totals.get(month)??{}
-      const amount=new Money(entry.amount).times(entry.rate??1).abs()
-      current[classification]=(current[classification]??new Money(0)).plus(amount)
-      totals.set(month,current)
-    }
-    if(batch.length<500) break
-    cursor=batch.at(-1)!.id
-  }
-  const median = (classification:'income'|'expense') => {
-    const values=[...totals.values()].flatMap((item)=>item[classification]?[item[classification]!]:[]).sort((a,b)=>a.comparedTo(b))
-    if(!values.length) return null
-    const middle=Math.floor(values.length/2)
-    const result=values.length%2 ? values[middle] : values[middle-1].plus(values[middle]).div(2)
-    return result.toDecimalPlaces(2).toFixed(2)
-  }
-  return { income:median('income'), spending:median('expense') }
+export async function budgetEstimates(db:D1Database,precision=2) {
+  const stats = await familyIncomeStats(db)
+  return {income:(stats.income?.median??new Money(0)).toFixed(precision),spending:(stats.expense?.median??new Money(0)).toFixed(precision)}
 }
 
 export async function categoryBudgetEstimates(db:D1Database,categoryIds:string[]) {
@@ -144,7 +123,7 @@ export async function categoryBudgetEstimates(db:D1Database,categoryIds:string[]
     const middle=Math.floor(values.length/2)
     const median=values.length%2?values[middle]:values[middle-1].plus(values[middle]).div(2)
     const average=values.reduce((sum,value)=>sum.plus(value),new Money(0)).div(values.length)
-    result.set(category,{median:median.toDecimalPlaces(4).toFixed(),average:average.toDecimalPlaces(4).toFixed()})
+    result.set(category,{median:median.toFixed(),average:average.toFixed()})
   }
   return result
 }

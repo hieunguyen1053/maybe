@@ -15,7 +15,7 @@ export function BudgetCategoryForm({budget,category,path,median,max,error}: {
       <div class="w-1 h-3 rounded-xl mt-1 shrink-0" style={`background-color:${category.color}`} />
       <label for={budgetAllocationInputId(category.allocationId)} class="min-w-0 text-sm mr-3">
         <span class="block text-primary font-medium mb-0.5">{category.name}</span>
-        <span class="block text-secondary">{formatMoney(median,budget.currency,{precision:0})}/m avg</span>
+        <span class="block text-secondary">{formatMoney(median,category.currency,{precision:0})}/m avg</span>
       </label>
       <form method="post" action={`${path}/budget_categories/${category.allocationId}`} data-controller="auto-submit-form" class="ml-auto">
         <input type="hidden" name="_method" value="patch" />
@@ -24,7 +24,7 @@ export function BudgetCategoryForm({budget,category,path,median,max,error}: {
           <input id={budgetAllocationInputId(category.allocationId)} name="budget_category[budgeted_spending]" type="number"
             class="form-field__input text-right [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
             placeholder="0" min={0} max={max} step={currencyStep(budget.currency)}
-            value={new Money(category.amount).toFixed(currency.default_precision)} data-auto-submit-form-target="auto" />
+            value={new Money(category.amount).toFixed()} data-auto-submit-form-target="auto" />
         </div></div>
       </form>
     </div>

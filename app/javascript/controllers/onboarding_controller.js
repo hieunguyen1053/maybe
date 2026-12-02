@@ -16,18 +16,15 @@ export default class extends Controller {
 
   setTheme(event) {
     document.documentElement.setAttribute("data-theme", event.target.value);
+    document.documentElement.setAttribute("data-theme-user-preference-value", event.target.value);
   }
 
   refreshWithParam(key, value) {
     const url = new URL(window.location);
     url.searchParams.set(key, value);
 
-    // Preserve existing params by getting the current search string
-    // and appending our new param to it
-    const currentParams = new URLSearchParams(window.location.search);
-    currentParams.set(key, value);
-
-    // Refresh the page with all params
-    window.location.search = currentParams.toString();
+    const theme = this.element.querySelector('select[name="user[theme]"]');
+    if (theme) url.searchParams.set("theme", theme.value);
+    window.location.assign(url);
   }
 }

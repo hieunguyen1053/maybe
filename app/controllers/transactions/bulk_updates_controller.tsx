@@ -13,7 +13,7 @@ bulkUpdateRoutes.get('/transactions/bulk_update/new', async (c) => {
   const [today, categories, merchants, tags] = await Promise.all([
     familyToday(db),
     rows<Category>(db, `SELECT * FROM categories WHERE family_id=${family} ORDER BY name COLLATE NOCASE`),
-    rows<Merchant>(db, `SELECT * FROM merchants WHERE family_id=${family} ORDER BY name COLLATE NOCASE`),
+    rows<Merchant>(db, `SELECT * FROM merchants WHERE family_id=${family} AND type='FamilyMerchant' ORDER BY name COLLATE NOCASE`),
     rows<Tag>(db, `SELECT * FROM tags WHERE family_id=${family} ORDER BY name COLLATE NOCASE`),
   ])
   c.header('Cache-Control','no-store')

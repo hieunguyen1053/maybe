@@ -3,6 +3,7 @@ import { Menu, type MenuItem } from '../../components/DS/menu'
 import type { ImportRow } from '../../jobs/application_job'
 import { importEditable } from '../../models/import/lifecycle'
 import { resourceDeletionConfirm } from '../layouts/application'
+import { localTimestampFormatter } from '../../helpers/date'
 
 export type ImportHistoryRow = ImportRow & { account_name: string | null }
 
@@ -17,9 +18,7 @@ const statuses = {
 }
 
 export function ImportHistory({ records, timeZone }: { records:ImportHistoryRow[]; timeZone:string }) {
-  const format = new Intl.DateTimeFormat('en-US', {
-    month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit',timeZone,
-  })
+  const format = localTimestampFormatter(timeZone)
   return <section class="mx-auto max-w-4xl space-y-4">
     <header class="flex items-center justify-between"><h1 class="text-xl font-medium text-primary">Imports</h1>
       {!!records.length && <Buttonish href="/imports/new" icon="plus" frame="modal">New import</Buttonish>}
@@ -30,8 +29,7 @@ export function ImportHistory({ records, timeZone }: { records:ImportHistoryRow[
         <div class="rounded-lg bg-container border border-tertiary divide-y divide-tertiary">{records.map((record)=>{
           const path = `/imports/${record.id}`
           const status = record.status==='failed' && record.failure_kind==='revert' ? 'revert_failed' : record.status
-          const timestamp = new Date(record.updated_at ?? record.created_at)
-          const date = Number.isNaN(timestamp.valueOf()) ? record.created_at : format.format(timestamp)
+          const date = format(record.updated_at??record.created_at,'%b %e, %Y at %l:%M %p')
           const menu: MenuItem[] = [{text:'View',href:path}]
           if (status==='complete' || status==='revert_failed') menu.push({text:'Revert',href:path+'/revert',method:'put',destructive:true,
             confirm:JSON.stringify({title:'Revert import?',body:'This removes the imported data. You can review and import the CSV again.',confirmText:'Revert',variant:'destructive'})})

@@ -1,5 +1,6 @@
 import { Buttonish, Icon } from '../../../components/DS/buttonish'
 import { csvDateFormats, fieldsByKind, mandatory, type ImportRow } from '../../../jobs/application_job'
+import type { CsvCell } from '../../../models/import/csv'
 import { mappingFields } from '../../../models/import/mapping'
 import { importEditable } from '../../../models/import/lifecycle'
 import { Select } from '../../layouts/application'
@@ -18,7 +19,7 @@ function suggestedColumn(headers: string[], field: string) {
 }
 
 export function ConfigureImport({ record, preferences, sample, offerTemplate, inflowValues }: {
-  record:ImportRow; preferences?:string; sample:string[][]; offerTemplate:boolean; inflowValues:string[]
+  record:ImportRow; preferences?:string; sample:CsvCell[][]; offerTemplate:boolean; inflowValues:string[]
 }) {
   const path = `/imports/${record.id}`
   const nav = importNavigation(record.id,'configuration',mappingFields(record).length>0)

@@ -15,6 +15,8 @@ npm run dev:mirror
 
 Mở [http://127.0.0.1:8788](http://127.0.0.1:8788) và đăng nhập bằng email và mật khẩu vừa chọn. Chạy lệnh tạo chủ nhà một lần cho mỗi DB local mới. Chủ nhà tạo các tài khoản còn lại tại **Settings → Members**.
 
+Sau khi job xóa tài khoản chủ nhà cuối cùng chạy xong, `npm run bootstrap:admin:mirror` có thể tạo một hộ gia đình mới với VND mặc định. Thao tác **Reset account** trong Settings giữ lại tài khoản đăng nhập.
+
 Wrangler lưu D1 của bản mirror trong `.wrangler/mirror`. Bản dev trước dùng `.wrangler/state`. Mỗi bản nháp CSV chứa dữ liệu từng dòng để xem trước, ghép cột, sửa và tiếp tục nhập. Chủ nhà tạo và tải lại bản ZIP từ trang xuất dữ liệu. Các bước đối chiếu và phần còn lệch được ghi trong [bảng parity](docs/migration-parity.md).
 
 Chạy `npm run check` để kiểm tra kiểu và chạy Vitest trong Workers runtime. `npm run build` build frontend và đóng gói Worker ở chế độ dry-run.

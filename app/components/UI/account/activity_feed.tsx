@@ -1,7 +1,7 @@
 import { Icon, TurboFrame } from '../../DS/buttonish'
 import { Menu } from '../../DS/menu'
 import { Tooltip } from '../../DS/tooltip'
-import { displayLongDate } from '../../../views/layouts/application'
+import { displayLongDate } from '../../../helpers/languages_helper'
 import { Pagination } from '../../../views/shared/_pagination'
 import type { Account, queryEntries } from '../../../models/ledger'
 import type { AccountActivityBalance } from '../../../services/finance_compute'
@@ -11,9 +11,9 @@ import { ActivityEntry } from './activity_entry'
 
 export function activityFrameId(accountId: string) { return `entries_account_${accountId}` }
 
-export function ActivityFeed({ account, entries, pagination, params, search, balances }: {
+export function ActivityFeed({ account, entries, pagination, params, search, balances, locale }: {
   account: Account; entries: Awaited<ReturnType<typeof queryEntries>>['entries'];
-  pagination: Awaited<ReturnType<typeof queryEntries>>['pagination']; params: URLSearchParams; search:string; balances:Record<string,AccountActivityBalance|null>
+  pagination: Awaited<ReturnType<typeof queryEntries>>['pagination']; params: URLSearchParams; search:string; balances:Record<string,AccountActivityBalance|null>; locale?:string
 }) {
   const path = `/accounts/${account.id}`
   const groups:{date:string;entries:typeof entries}[]=[]
@@ -55,9 +55,9 @@ export function ActivityFeed({ account, entries, pagination, params, search, bal
             <summary class="cursor-pointer">
               <div class="flex items-center justify-between px-4 py-2 text-xs font-medium text-secondary">
                 <div class="flex items-center gap-4 pl-0.5">
-                  <input type="checkbox" id={`selection_entry_${group.date}`} aria-label={`Select ${displayLongDate(group.date)}`}
+                  <input type="checkbox" id={`selection_entry_${group.date}`} aria-label={`Select ${displayLongDate(group.date,locale)}`}
                     class="checkbox checkbox--light" data-action="bulk-select#toggleGroupSelection" />
-                  <p class="space-x-1.5 uppercase">{displayLongDate(group.date)} <span>·</span> {group.entries.length}</p>
+                  <p class="space-x-1.5 uppercase">{displayLongDate(group.date,locale)} <span>·</span> {group.entries.length}</p>
                 </div>
                 <div class="flex items-center gap-4">
                   <span class="flex items-center gap-2 font-medium text-primary">{formatMoney(balance?.end_balance??'0',account.currency)}

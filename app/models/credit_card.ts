@@ -1,6 +1,7 @@
 import { decimal } from '../../lib/money'
 import { date, InputError } from './application_record'
 import { saveManualAccount, type ExistingManualAccount } from './account/manual_form'
+import type { JobQueue } from '../jobs/dispatch'
 
 function cardDecimal(value: string, label: string) {
   const parsed = decimal(value,label,2)
@@ -16,6 +17,6 @@ const detailParsers = {
   annual_fee: (value:string) => cardDecimal(value,'Annual fee'),
 }
 
-export function saveCreditCard(db:D1Database,input:Record<string,unknown>,existing?:ExistingManualAccount) {
-  return saveManualAccount(db,input,'credit_card',detailParsers,existing)
+export function saveCreditCard(db:D1Database,input:Record<string,unknown>,existing?:ExistingManualAccount,queue?:JobQueue) {
+  return saveManualAccount(db,input,'credit_card',detailParsers,existing,undefined,queue)
 }

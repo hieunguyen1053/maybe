@@ -1,4 +1,5 @@
 import { Controller } from "@hotwired/stimulus";
+import Decimal from "decimal.js";
 import { CurrenciesService } from "../services/currencies_service.js";
 
 // Connects to data-controller="money-field"
@@ -11,17 +12,24 @@ export default class extends Controller {
     this.updateAmount(selectedCurrency);
   }
 
-  updateAmount(currency) {
-    new CurrenciesService().get(currency).then((currency) => {
+  async updateAmount(code) {
+    try {
+      const currency = await new CurrenciesService().get(code);
+      if (!this.element.isConnected || this.currencyTarget.value !== code || !currency.step) return;
+
       this.amountTarget.step = currency.step;
-
-      if (Number.isFinite(this.amountTarget.value)) {
-        this.amountTarget.value = Number.parseFloat(
-          this.amountTarget.value,
-        ).toFixed(currency.default_precision);
+      if (this.amountTarget.type === "number" && this.amountTarget.value) {
+        this.amountTarget.value = new Decimal(this.amountTarget.value).toFixed(
+          currency.default_precision,
+          Decimal.ROUND_HALF_UP,
+        );
       }
-
-      this.symbolTarget.innerText = currency.symbol;
-    });
+      this.symbolTarget.textContent = currency.symbol;
+      if (this.amountTarget.dataset.autoSubmitFormTarget === "auto") {
+        this.amountTarget.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    } catch {
+      // Keep the draft available if currency details could not be loaded.
+    }
   }
 }

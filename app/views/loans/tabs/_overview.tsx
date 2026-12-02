@@ -2,6 +2,7 @@ import { Buttonish } from '../../../components/DS/buttonish'
 import { loanNumber, loanRateTypes, monthlyLoanPayment } from '../../../models/loan'
 import type { AccountBalance } from '../../../services/finance_compute'
 import { formatMoney } from '../../../../lib/money'
+import { AccountSummaryCard } from '../../accounts/_summary_card'
 
 export function LoanOverview({ account, valuation }: { account:AccountBalance; valuation:{amount:string;currency:string}|null }) {
   const details = JSON.parse(account.details ?? '{}') as Record<string,unknown>
@@ -21,10 +22,8 @@ export function LoanOverview({ account, valuation }: { account:AccountBalance; v
     ['Type',rateType?.label ?? 'Unknown'],
   ]
   return <>
-    <dl class="grid grid-cols-1 sm:grid-cols-3 gap-2">{values.map(([label,value])=>
-      <div class="rounded-xl bg-container shadow-xs border border-secondary p-4">
-        <dt class="text-secondary text-sm">{label}</dt><dd class="text-xl font-medium text-primary">{value}</dd>
-      </div>)}</dl>
+    <div class="grid grid-cols-3 gap-2">{values.map(([label,value])=>
+      <AccountSummaryCard title={label}>{value}</AccountSummaryCard>)}</div>
     <div class="flex justify-center py-8"><Buttonish href={`/loans/${account.id}/edit`} variant="ghost" frame="modal">Edit loan details</Buttonish></div>
   </>
 }

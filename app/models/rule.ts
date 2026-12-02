@@ -1,5 +1,5 @@
-import { first, InputError, required, date, sql } from './application_record'
-import { decimal, Money } from '../../lib/money'
+import { first, InputError, date, sql } from './application_record'
+import { decimalPrefix, Money } from '../../lib/money'
 import type { Entry } from './ledger'
 import { ruleEditorParams } from './rule/editor_params'
 
@@ -19,10 +19,9 @@ export function findRule(db:D1Database,id:string) {
 }
 
 function checkCondition(condition:RuleCondition) {
-  required(condition.value,'Condition value')
+  if (!String(condition.value??'').trim()) throw new InputError('Enter a condition value.')
   if (condition.field==='name' && ['=','contains'].includes(condition.operator)) return condition
-  if (condition.field==='amount' && ['=','!=','>','>=','<','<='].includes(condition.operator))
-    return {...condition,value:decimal(condition.value).toFixed()}
+  if (condition.field==='amount' && ['=','!=','>','>=','<','<='].includes(condition.operator)) return condition
   if (condition.field==='merchant' && condition.operator==='=') return condition
   throw new InputError('Invalid rule condition.')
 }
@@ -52,9 +51,10 @@ export function matchesRule(entry: Pick<Entry, 'name' | 'amount' | 'merchant_id'
     if (condition.field === 'merchant') return entry.merchant_id === condition.value
     if (condition.field === 'amount') {
       const value = new Money(entry.amount).abs()
-      return { '=': () => value.eq(condition.value), '!=': () => !value.eq(condition.value),
-        '>': () => value.gt(condition.value), '>=': () => value.gte(condition.value),
-        '<': () => value.lt(condition.value), '<=': () => value.lte(condition.value) }[condition.operator]()
+      const target = new Money(decimalPrefix(String(condition.value))??0)
+      return { '=': () => value.eq(target), '!=': () => !value.eq(target),
+        '>': () => value.gt(target), '>=': () => value.gte(target),
+        '<': () => value.lt(target), '<=': () => value.lte(target) }[condition.operator]()
     }
     if(condition.operator==='=') return entry.name===condition.value
     return entry.name.toLowerCase().includes(condition.value.toLowerCase())
@@ -84,7 +84,6 @@ export async function saveRule(db:D1Database,data:Input,id?:string) {
   const existing = id?await findRule(db,id):undefined
   if (id && !existing) throw new InputError('Rule not found.',404)
   const draft = ruleDraft(data,existing??undefined)
-  if (draft.name!==null) required(draft.name,'Rule name')
   const effectiveDate = draft.effective_date && date(draft.effective_date)
   const conditions = groupsFor(draft).map((group)=>({...group,conditions:group.conditions.map(checkCondition)}))
   const actions = actionsFor(draft)
@@ -97,11 +96,10 @@ export async function saveRule(db:D1Database,data:Input,id?:string) {
     }
     if (action.kind==='rename') {
       if (!action.value?.trim()) throw new InputError('Enter a transaction name.')
-      required(action.value,'Transaction name')
       continue
     }
     const table = {category:'categories',merchant:'merchants',tag:'tags'}[action.kind as 'category'|'merchant'|'tag']
-    if (table && !await first(db,`SELECT id FROM ${table} WHERE id=? AND ${familyRules}`,action.value))
+    if (table && !await first(db,`SELECT id FROM ${table} WHERE id=? AND ${familyRules}${table==='merchants'?" AND type='FamilyMerchant'":''}`,action.value))
       throw new InputError('Choose an existing action value.')
   }
   const key = id??crypto.randomUUID()

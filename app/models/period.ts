@@ -11,6 +11,18 @@ export const periods = {
 } as const
 export type PeriodKey = keyof typeof periods
 
+export const dateFormats = [
+  ['MM-DD-YYYY','%m-%d-%Y'],['DD.MM.YYYY','%d.%m.%Y'],['DD-MM-YYYY','%d-%m-%Y'],
+  ['YYYY-MM-DD','%Y-%m-%d'],['DD/MM/YYYY','%d/%m/%Y'],['YYYY/MM/DD','%Y/%m/%d'],
+  ['MM/DD/YYYY','%m/%d/%Y'],['D/MM/YYYY','%e/%m/%Y'],['YYYY.MM.DD','%Y.%m.%d'],
+] as const
+
+export function displayDate(isoDate:string,format:string) {
+  const [year,month,day] = isoDate.split('-')
+  const parts = {Y:year,m:month,d:day,e:String(Number(day))}
+  return format.replace(/%([Ymde])/g,(_,token:keyof typeof parts)=>parts[token])
+}
+
 export function periodKey(input: unknown): PeriodKey {
   return typeof input === 'string' && Object.hasOwn(periods, input) ? input as PeriodKey : 'last_30_days'
 }
@@ -42,6 +54,22 @@ export function periodDays(day: string, key: PeriodKey, interval = key === 'last
   const days: string[] = []
   for (let cursor = start; cursor < day; cursor = shiftDate(cursor, interval)) days.push(cursor)
   return [...days, day]
+}
+
+export function monthlyObservationDates(start:string,end:string) {
+  if (start>end) return []
+  const dates = [start]
+  let cursor = start
+  for (;;) {
+    const [year,month,day] = cursor.split('-').map(Number)
+    const lastDay = new Date(Date.UTC(year,month+1,0)).getUTCDate()
+    const next = new Date(Date.UTC(year,month,Math.min(day,lastDay))).toISOString().slice(0,10)
+    if (next>=end) break
+    dates.push(next)
+    cursor=next
+  }
+  if (dates.at(-1)!==end) dates.push(end)
+  return dates
 }
 
 export function latestOnOrBefore<T extends { date: string }>(history: readonly T[] | undefined, day: string) {

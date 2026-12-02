@@ -15,7 +15,7 @@ importRowRoutes.get('/imports/:id/rows/:position', async (c) => {
 
 importRowRoutes.on(['PATCH','PUT','POST'], '/imports/:id/rows/:position', async (c) => {
   const id = c.req.param('id')
-  const data = await form(c)
+  const data = await form(c,400_000)
   await setDraftRow(c.env.DB,id,Number(c.req.param('position')),data)
   return redirect(c,Object.keys(data).some((name) => name.startsWith('cell_')) ? `/imports/${id}/clean` : c.req.path)
 })

@@ -1,18 +1,12 @@
 import { Buttonish, Dialog } from '../../components/DS/buttonish'
 import type { Account, Security } from '../../models/ledger'
+import { activityTypes, type TradeDraft } from '../../models/trade/create_form'
 import { currencyOptions } from '../../../lib/money'
 import { accountOptions, Empty, Field, MoneyField, Notice, Select } from '../layouts/application'
+import { TradeSecurityPicker } from './_security_picker'
 
-export const activityTypes = [
-  { value:'buy', label:'Buy' }, { value:'sell', label:'Sell' }, { value:'deposit', label:'Deposit' },
-  { value:'withdrawal', label:'Withdrawal' }, { value:'interest', label:'Interest' },
-] as const
-export type ActivityType = typeof activityTypes[number]['value']
-export type TradeDraft = { type: ActivityType; currency: string; date: string; qty?: string; price?: string; amount?: string;
-  security?: string; ticker?: string; exchange?: string; transferAccount?: string; accountId?: string }
-
-export function TradeModal({ accounts, securities, account, model, error }: {
-  accounts: Account[]; securities: Security[]; account?: Account; model: TradeDraft; error?: string
+export function TradeModal({ accounts, security, account, model, error }: {
+  accounts: Account[]; security: Security|null; account?: Account; model: TradeDraft; error?: string
 }) {
   const eligible = accounts.filter(({ type }) => type === 'investment' || type === 'crypto')
   const query = account ? `?account_id=${encodeURIComponent(account.id)}` : ''
@@ -30,14 +24,7 @@ export function TradeModal({ accounts, securities, account, model, error }: {
           data-action="change->trade-form#changeType" data-trade-form-url-param={`/trades/new${query}`} data-trade-form-key-param="type">
           {activityTypes.map(({ value, label }) => <option value={value} selected={value === model.type}>{label}</option>)}
         </select></label>
-        {isTrade && <>
-          {securities.length > 0 && <Select name="security_id" label="Existing security" placeholder="Enter a ticker below"
-            options={securities.map(({ id, ticker, exchange, name }) => ({ value:id, label:[ticker, exchange, name].filter(Boolean).join(' · ') }))}
-            selected={model.security} data-action="change->trade-form#syncSecurity" />}
-          <Field name="model[manual_ticker]" label="Ticker symbol" placeholder="VNM" value={model.ticker} required={!model.security}
-            data-action="input->trade-form#syncSecurity" />
-          <Field name="model[exchange]" label="Exchange (optional)" placeholder="HOSE or XSTC" value={model.exchange} />
-        </>}
+        {isTrade && <TradeSecurityPicker security={security} ticker={model.ticker} exchange={model.exchange} />}
         <Field name="model[date]" label="Date" type="date" value={model.date} required />
         {isTrade && <Field name="model[qty]" label="Quantity" type={error ? 'text' : 'number'} value={model.qty}
           min={0.000000000000000001} step="any" inputMode="decimal" placeholder="10" required />}

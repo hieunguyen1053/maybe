@@ -2,8 +2,9 @@ import { Hono } from 'hono'
 import Papa from 'papaparse'
 import type { Environment } from '../../../config/worker_types'
 import { getImport, setImportFile, templateForKind } from '../../jobs/application_job'
-import { rows, InputError } from '../../models/application_record'
-import type { Account } from '../../models/ledger'
+import { InputError } from '../../models/application_record'
+import { importableAccounts } from '../../models/import/account_mapping'
+import { parseImportCsv } from '../../models/import/csv'
 import { UploadImport } from '../../views/import/uploads/show'
 import { jsonObject, redirect, render, type AppContext } from '../application_controller'
 
@@ -12,8 +13,7 @@ export const importUploadRoutes = new Hono<Environment>()
 async function uploadPage(c: AppContext, id: string, error?: string, pasted?: string, selected?: { tab:string; separator:string; accountId:string|null }) {
   const db = c.env.DB
   const record = await getImport(db,id)
-  const accounts = await rows<Pick<Account,'id'|'name'>>(db,`SELECT id,name FROM visible_accounts WHERE family_id=?
-    AND status IN ('active','draft') ORDER BY name COLLATE NOCASE`,record.family_id)
+  const accounts = await importableAccounts(db,record.family_id)
   const separator = selected?.separator ?? JSON.parse(record.mapping).__upload?.separator ?? ','
   return render(c,'Upload CSV',<UploadImport record={selected ? {...record,account_id:selected.accountId} : record} accounts={accounts}
     separator={separator} tab={selected?.tab ?? c.req.query('tab') ?? 'csv-upload'} error={error} pasted={pasted} />,error ? 422 : 200)
@@ -49,13 +49,11 @@ importUploadRoutes.on(['PATCH','PUT','POST'],'/imports/:id/upload',async(c)=>{
   const tab = String(data.get('tab') ?? (hasFile ? 'csv-upload' : 'csv-paste'))
   const selected = { tab, separator, accountId:typeof accountId === 'string' ? accountId || null : (await getImport(c.env.DB,id)).account_id }
   if (separator !== ',' && separator !== ';') return uploadPage(c,id,'Select a valid CSV separator.',hasFile ? undefined : text,selected)
-  const result = Papa.parse<string[]>(text.trim(),{delimiter:separator})
-  const [headers,...lines] = result.data
-  if (result.errors.length || !headers?.length || !lines.length)
+  const {headers,rows,valid} = parseImportCsv(text,separator)
+  if (!valid)
     return uploadPage(c,id,'Must be valid CSV with headers and at least one row of data',hasFile ? undefined : text,selected)
   try {
-    await setImportFile(c.env.DB,id,{headers,filename:hasFile ? file.name : 'import.csv',separator,accountId:selected.accountId},
-      lines.map((row)=>row.map((value)=>value.trim())))
+    await setImportFile(c.env.DB,id,{headers,filename:hasFile ? file.name : 'import.csv',separator,accountId:selected.accountId},rows)
   } catch (error) {
     if (!(error instanceof InputError) || error.status !== 422) throw error
     return uploadPage(c,id,error.message,hasFile ? undefined : text,selected)

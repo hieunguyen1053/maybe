@@ -16,6 +16,12 @@ export function holdingRouteParts(key: string, legacyAccountId?: string) {
   if (parts.length === 1 && key && legacyAccountId) return { accountId:legacyAccountId, securityId:key }
 }
 
+export function holdingMarketDataPath(accountId:string,securityId?:string) {
+  const query = new URLSearchParams({return_to:`/accounts/${accountId}?tab=holdings`})
+  if (securityId) query.set('security_id',securityId)
+  return `/investments?${query}#security-prices`
+}
+
 export function holdingWeight(value: string | null, balance: string) {
   if (value === null) return null
   const amount = new Money(value)

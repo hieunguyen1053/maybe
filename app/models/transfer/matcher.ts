@@ -1,7 +1,9 @@
 import { InputError, first, required, rows, sql, touchLedger } from '../application_record'
-import { getEntry, type Account, type Entry } from '../ledger'
+import { accountIdLength, getEntry, type Account, type Entry } from '../ledger'
 import { amountKey, Money } from '../../../lib/money'
 import { shiftDate } from '../period'
+import { commitAccountWrites } from '../sync'
+import type { JobQueue } from '../../jobs/dispatch'
 
 const currentFamily = '(SELECT family_id FROM family_preferences WHERE id=1)'
 type MatchAccount = Pick<Account, 'id' | 'name' | 'type' | 'classification'>
@@ -63,14 +65,13 @@ export async function autoMatchTransfer(db: D1Database, entryId: string) {
   if(entry.kind==='transaction') await autoMatchPairs(db)
 }
 
-async function autoMatchPairs(db:D1Database,importId?:string) {
-  const published = "(x.status='complete' OR (x.status='failed' AND x.failure_kind='revert'))"
-  const importVisibilityFilter=importId
-    ? `AND (i.import_id IS NULL OR i.import_id=? OR EXISTS(SELECT 1 FROM imports x WHERE x.id=i.import_id AND ${published}))
-      AND (o.import_id IS NULL OR o.import_id=? OR EXISTS(SELECT 1 FROM imports x WHERE x.id=o.import_id AND ${published}))`
-    : `AND (i.import_id IS NULL OR EXISTS(SELECT 1 FROM imports x WHERE x.id=i.import_id AND ${published}))
-      AND (o.import_id IS NULL OR EXISTS(SELECT 1 FROM imports x WHERE x.id=o.import_id AND ${published}))`
-  const importArgs=importId?[importId,importId]:[]
+type SyncMatch = { id:string; familyId:string; lease:number; cursor:string }
+
+async function autoMatchPairs(db:D1Database,sync?:SyncMatch) {
+  const family = sync ? '?' : currentFamily
+  const leaseGuard = sync ? `AND EXISTS(SELECT 1 FROM jobs WHERE id=? AND state='running' AND lease=? AND cursor=?
+    AND sync_family_id=${currentFamily})` : ''
+  const guardArgs = sync ? [sync.id,sync.lease,sync.cursor] as const : []
   const pairs = await rows<{
     inflow_id:string; outflow_id:string; inflow_date:string; outflow_date:string
     inflow_account_id:string; outflow_account_id:string
@@ -81,15 +82,14 @@ async function autoMatchPairs(db:D1Database,importId?:string) {
       i.name AS inflow_name,o.name AS outflow_name,i.amount AS inflow_amount,o.amount AS outflow_amount,
       i.currency AS inflow_currency,o.currency AS outflow_currency,r.rate,ia.name AS to_name,ia.classification AS to_classification,
       oa.type AS from_type,oa.classification AS from_classification
-    FROM entries i JOIN accounts ia ON ia.id=i.account_id
-    JOIN entries o ON o.kind='transaction' AND o.transfer_id IS NULL AND o.account_id!=i.account_id
+    FROM ledger i JOIN visible_accounts ia ON ia.id=i.account_id
+    JOIN ledger o ON o.kind='transaction' AND o.transfer_id IS NULL AND o.account_id!=i.account_id
       AND o.amount_key>'10000000000000000000' AND o.date BETWEEN date(i.date,'-4 day') AND date(i.date,'+4 day')
-    JOIN accounts oa ON oa.id=o.account_id
+    JOIN visible_accounts oa ON oa.id=o.account_id
     LEFT JOIN market_rates r ON r.date=o.date AND r.from_currency=o.currency AND r.to_currency=i.currency
     WHERE i.kind='transaction' AND i.transfer_id IS NULL AND i.amount_key<'10000000000000000000'
       AND ia.status IN ('active','draft') AND oa.status IN ('active','draft')
-      AND ia.family_id=${currentFamily} AND oa.family_id=ia.family_id
-      ${importVisibilityFilter}
+      AND ia.family_id=${family} AND oa.family_id=ia.family_id
       AND (
         (i.currency=o.currency AND CAST(i.amount AS REAL)=-CAST(o.amount AS REAL)) OR
         (i.currency!=o.currency AND r.rate IS NOT NULL
@@ -97,7 +97,7 @@ async function autoMatchPairs(db:D1Database,importId?:string) {
       )
       AND NOT EXISTS(SELECT 1 FROM transfers t WHERE t.id=i.transfer_id OR t.id=o.transfer_id)
       AND NOT EXISTS(SELECT 1 FROM rejected_transfers r WHERE r.inflow_entry_id=i.id AND r.outflow_entry_id=o.id)
-    ORDER BY ABS(julianday(i.date)-julianday(o.date)),i.date,o.date,i.id,o.id`, ...importArgs)
+    ORDER BY ABS(julianday(i.date)-julianday(o.date)),i.date,o.date,i.id,o.id`,...(sync?[sync.familyId]:[]))
   const used = new Set<string>()
   let pending: D1PreparedStatement[] = []
   for (const pair of pairs) {
@@ -116,20 +116,30 @@ async function autoMatchPairs(db:D1Database,importId?:string) {
     pending.push(
       sql(db, `INSERT INTO transfers(id,name,date,status,source,payment_type,inflow_entry_id,outflow_entry_id)
         SELECT ?,?,?,'pending','match',?,?,? WHERE (
-          SELECT COUNT(*) FROM entries WHERE kind='transaction' AND transfer_id IS NULL
-            AND ((id=? AND account_id=?) OR (id=? AND account_id=?))
-        )=2`, id, prefix+' to '+pair.to_name, pair.inflow_date, paymentType, pair.inflow_id, pair.outflow_id,
-      pair.inflow_id, pair.inflow_account_id, pair.outflow_id, pair.outflow_account_id),
+          SELECT COUNT(*) FROM ledger e JOIN visible_accounts a ON a.id=e.account_id WHERE e.kind='transaction' AND e.transfer_id IS NULL
+            AND a.family_id=${currentFamily} AND a.status IN ('active','draft')
+            AND ((e.id=? AND e.account_id=? AND e.date=? AND e.amount=? AND e.currency=?)
+              OR (e.id=? AND e.account_id=? AND e.date=? AND e.amount=? AND e.currency=?))
+        )=2 AND NOT EXISTS(SELECT 1 FROM rejected_transfers WHERE inflow_entry_id=? AND outflow_entry_id=?) ${leaseGuard}`,
+      id, prefix+' to '+pair.to_name, pair.inflow_date, paymentType, pair.inflow_id, pair.outflow_id,
+      pair.inflow_id,pair.inflow_account_id,pair.inflow_date,pair.inflow_amount,pair.inflow_currency,
+      pair.outflow_id,pair.outflow_account_id,pair.outflow_date,pair.outflow_amount,pair.outflow_currency,
+      pair.inflow_id,pair.outflow_id,...guardArgs),
       sql(db, `UPDATE entries SET kind='transfer',transfer_id=?,transaction_kind=CASE WHEN id=? THEN ? ELSE 'funds_movement' END
         WHERE id IN (?,?) AND EXISTS(SELECT 1 FROM transfers WHERE id=?)`, id, pair.outflow_id, paymentType, pair.inflow_id, pair.outflow_id, id),
     )
-    if(pending.length>=60) { await db.batch([...pending,touchLedger(db)]); pending=[] }
+    if(pending.length>=60) { await publishMatches(db,pending,leaseGuard,guardArgs); pending=[] }
   }
-  if(pending.length) await db.batch([...pending,touchLedger(db)])
+  if(pending.length) await publishMatches(db,pending,leaseGuard,guardArgs)
 }
 
-export async function autoMatchImportedTransfers(db:D1Database,importId:string) {
-  await autoMatchPairs(db,importId)
+function publishMatches(db:D1Database,statements:D1PreparedStatement[],leaseGuard:string,args:readonly (string|number)[]) {
+  return db.batch([...statements,leaseGuard
+    ? sql(db,'UPDATE ledger_revision SET revision=revision+1 WHERE id=1 '+leaseGuard,...args) : touchLedger(db)])
+}
+
+export function autoMatchFamilyTransfers(db:D1Database,sync:SyncMatch) {
+  return autoMatchPairs(db,sync)
 }
 
 const unchangedTransaction = `EXISTS (SELECT 1 FROM ledger e JOIN visible_accounts a ON a.id=e.account_id
@@ -144,16 +154,19 @@ function matchConflict() {
   return new InputError('The transactions are no longer eligible to be matched.', 409)
 }
 
-export async function matchTransfer(db: D1Database, source: TransferMatchEntry, targetId: unknown) {
+export async function matchTransfer(db: D1Database, source: TransferMatchEntry, targetId: unknown, queue?:JobQueue) {
   const target = await transferMatchEntry(db, required(targetId, 'Matching transaction', 64))
   if (source.account_id === target.account_id) throw new InputError('Select a different account.')
   if (source.transfer_id && source.transfer_id === target.transfer_id) {
     const id = source.transfer_id
-    const [confirmed] = await db.batch([
+    const [confirmed] = await commitAccountWrites(db,[
       sql(db, `UPDATE transfers SET status='confirmed' WHERE id=? AND
         (SELECT COUNT(*) FROM entries WHERE id IN (?,?) AND transfer_id=?)=2`, id, source.id, target.id, id),
       touchLedger(db),
-    ])
+    ],[source.account_id,target.account_id],queue,{
+      query:"SELECT 1 FROM transfers WHERE id=? AND status='confirmed' AND inflow_entry_id IN (?,?) AND outflow_entry_id IN (?,?)",
+      values:[id,source.id,target.id,source.id,target.id],
+    })
     if (confirmed.meta.changes !== 1) throw matchConflict()
     return id
   }
@@ -168,22 +181,22 @@ export async function matchTransfer(db: D1Database, source: TransferMatchEntry, 
   const id = crypto.randomUUID()
   const paymentType = paymentKind(outflow.account_type, outflow.account_classification)
   const prefix = inflow.account_classification === 'liability' ? 'Payment' : 'Transfer'
-  const [matched] = await db.batch([
+  const [matched] = await commitAccountWrites(db,[
     sql(db, `INSERT INTO transfers(id,name,date,status,source,payment_type,inflow_entry_id,outflow_entry_id)
       SELECT ?,?,?,'confirmed','match',?,?,? WHERE ${unchangedTransaction} AND ${unchangedTransaction}`,
       id, `${prefix} to ${inflow.account_name}`, inflow.date, paymentType, inflow.id, outflow.id, ...matchSnapshot(inflow), ...matchSnapshot(outflow)),
     sql(db, `UPDATE entries SET kind='transfer',transfer_id=?,transaction_kind=CASE WHEN id=? THEN ? ELSE 'funds_movement' END
       WHERE id IN (?,?) AND EXISTS(SELECT 1 FROM transfers WHERE id=?)`, id, outflow.id, paymentType, inflow.id, outflow.id, id),
     touchLedger(db),
-  ])
+  ],[source.account_id,target.account_id],queue,{query:'SELECT 1 FROM transfers WHERE id=?',values:[id]})
   if (matched.meta.changes !== 1) throw matchConflict()
   return id
 }
 
-export async function createTransferMatch(db: D1Database, source: TransferMatchEntry, targetId: unknown) {
+export async function createTransferMatch(db: D1Database, source: TransferMatchEntry, targetId: unknown, queue?:JobQueue) {
   if (source.transfer_id) throw matchConflict()
   const target = await first<MatchAccount>(db, `SELECT id,name,type,classification FROM visible_accounts WHERE id=? AND family_id=${currentFamily}`,
-    required(targetId, 'Target account', 64))
+    required(targetId,'Target account',accountIdLength))
   if (!target) throw new InputError('Account not found.', 404)
   if (target.id === source.account_id) throw new InputError('Select a different account.')
 
@@ -195,7 +208,7 @@ export async function createTransferMatch(db: D1Database, source: TransferMatchE
   const paymentType = paymentKind(from.type, from.classification)
   const prefix = to.classification === 'liability' ? 'Payment' : 'Transfer'
   const amount = new Money(source.amount).negated().toFixed()
-  const [matched] = await db.batch([
+  const [matched] = await commitAccountWrites(db,[
     sql(db, `INSERT INTO transfers(id,name,date,status,source,payment_type,inflow_entry_id,outflow_entry_id)
       SELECT ?,?,?,'confirmed','match',?,?,? WHERE ${unchangedTransaction}
       AND EXISTS(SELECT 1 FROM visible_accounts WHERE id=? AND family_id=${currentFamily})`,
@@ -208,25 +221,7 @@ export async function createTransferMatch(db: D1Database, source: TransferMatchE
     sql(db, `UPDATE entries SET kind='transfer',transfer_id=?,transaction_kind=? WHERE id=?
       AND EXISTS(SELECT 1 FROM transfers WHERE id=?)`, id, outgoing ? paymentType : 'funds_movement', source.id, id),
     touchLedger(db),
-  ])
+  ],[source.account_id,target.id],queue,{query:'SELECT 1 FROM transfers WHERE id=?',values:[id]})
   if (matched.meta.changes !== 1) throw matchConflict()
   return id
-}
-
-export async function unmatchTransfer(db: D1Database, id: string, reject=false) {
-  const transfer = await first<{ inflow_entry_id: string | null; outflow_entry_id: string | null }>(db,
-    'SELECT inflow_entry_id,outflow_entry_id FROM transfers WHERE id=?', id)
-  if (!transfer) throw new InputError('Transfer not found', 404)
-  const statements: D1PreparedStatement[] = []
-  if (reject) {
-    statements.push(sql(db, `INSERT OR IGNORE INTO rejected_transfers(inflow_entry_id,outflow_entry_id)
-      SELECT a.id,b.id FROM entries a JOIN entries b ON a.transfer_id=b.transfer_id
-      WHERE a.transfer_id=? AND (a.id=? OR (? IS NULL AND a.amount_key<'10000000000000000000'))
-        AND (b.id=? OR (? IS NULL AND b.amount_key>'10000000000000000000'))`,
-    id,transfer.inflow_entry_id,transfer.inflow_entry_id,transfer.outflow_entry_id,transfer.outflow_entry_id))
-    statements.push(sql(db, "UPDATE entries SET kind='transaction',transfer_id=NULL,transaction_kind='standard' WHERE transfer_id=?", id))
-  } else {
-    statements.push(sql(db, "UPDATE entries SET kind='transaction',transfer_id=NULL,transaction_kind='standard' WHERE transfer_id=?", id))
-  }
-  await db.batch([...statements, sql(db, 'DELETE FROM transfers WHERE id=?', id), touchLedger(db)])
 }

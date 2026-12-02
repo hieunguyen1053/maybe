@@ -8,8 +8,9 @@ type QuantityAtDate = { date: string; quantity: Decimal }
 type PriceMark = { quantity: Decimal; price: Decimal; amount: Decimal }
 type Holding = { id: string; quantity: Decimal; price: Decimal | null; amount: Decimal | null }
 type HoldingHistory = { quantities: QuantityAtDate[]; tradePrices: HoldingPrice[]; marks: Map<string, PriceMark> }
+type HoldingEntry = Pick<Entry,'kind'|'date'|'security_id'|'quantity'|'price'|'trade_currency'|'currency'>
 
-export function forwardHoldings(entries: readonly Entry[], marketPrices: ReadonlyMap<string, readonly HoldingPrice[]>,
+export function forwardHoldings(entries: readonly HoldingEntry[], marketPrices: ReadonlyMap<string, readonly HoldingPrice[]>,
   syncDay: string, exchangePrice: (value: Decimal, from: string) => Decimal) {
   const start = entries.length ? shiftDate(entries[0].date, -1) : syncDay
   const histories = new Map<string, HoldingHistory>()

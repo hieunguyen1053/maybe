@@ -1,14 +1,25 @@
-import { familyCurrency, familyTimeZone, familyToday, first, InputError, optional, required, rows, sql, date, touchLedger, today } from '../models/application_record'
-import { shiftDate } from '../models/period'
-import { accountInput, destroyAccount, getAccount, insertAccount, insertEntry, openingAnchorStatement, type Account, type Category, type Entry, type Security, type Merchant } from '../models/ledger'
+import { familyCurrency, familyTimeZone, familyToday, first, InputError, optional, required, rows, sql, date, entryDate, touchLedger, today } from '../models/application_record'
+import { dateFormats, shiftDate } from '../models/period'
+import { accountIdLength, accountInput, destroyAccount, getAccount, insertAccount, insertEntry, openingAnchorStatement, type Account, type Category, type Entry, type Security, type Merchant } from '../models/ledger'
 import { currency, decimal, Money } from '../../lib/money'
 import { isFamilyExportMessage, processFamilyExport, scheduleFamilyExports } from './family_data_export_job'
-import { actionsFor, familyRules, findRule, matchesRule, ruleTransactions, type Rule } from '../models/rule'
-import { enrich } from '../models/provider/openai'
-import { autoMatchImportedTransfers } from '../models/transfer/matcher'
+import { familyRules, findRule } from '../models/rule'
+import { ruleStep } from './rule_job'
+import { autoCategorizeJob } from './auto_categorize_job'
+import { autoDetectMerchantsJob } from './auto_detect_merchants_job'
+import { completeLeasedJob, invalidateHouseholdCache } from './data_cache_clear_job'
+import { resetHousehold } from './family_reset_job'
+import { purgeUser, userPurgePayload } from './user_purge_job'
+import { expireSyncs, waitingForSyncChildren, type SyncScope } from '../models/sync'
+import { createAccountSyncs, insertSync, ownsSync, performSync, readySyncParent, waitForAccountSyncs, type JobGuard, type SyncJob } from './sync_job'
+import { dispatchJob } from './dispatch'
+import { importJobBatch, lostImportClaim } from './import_job_claim'
 import { importRowValues, type DraftRow } from '../models/import/row'
+import type { CsvCell } from '../models/import/csv'
+import { importableAccounts, importedAccountIds } from '../models/import/account_mapping'
+import { publishImportLabels, stageImportLabels, type ImportTag } from '../models/import/publish_labels'
 import { validateImportInflowValue } from '../models/import/configuration'
-import { editableImportStatus, importDependencies, importEditable, importRemovalBlocked, unlinkImportTransfers } from '../models/import/lifecycle'
+import { accountImportInProgress, editableImportStatus, importDependencies, importEditable, importRemovalBlocked } from '../models/import/lifecycle'
 import { importMappingSteps, importTags, mappedResource, mappingFields, mappingPatch, normalizeMappingChoice, type MappingChoices, type ImportMappingCatalog } from '../models/import/mapping'
 import type { Bindings, JobMessage } from '../../config/worker_types'
 
@@ -36,7 +47,11 @@ export type ImportRow = {
   row_count: number; processed: number; error: string | null; created_at: string; updated_at: string | null
 }
 type Input = Record<string, unknown>
-type Job = { id: string; kind: 'import' | 'revert' | 'rule' | 'rebuild' | 'account_delete'; ref: string; payload: string | null; cursor: string; attempts: number }
+type Job = {
+  id:string; kind:'import'|'revert'|'rule'|'rebuild'|'account_delete'|'auto_categorize'|'auto_detect_merchants'
+  ref:string; payload:string|null; cursor:string; attempts:number; lease:number
+  sync_scope:SyncScope|null; sync_family_id:string|null; sync_parent_id:string|null
+}
 
 export async function getImport(db: D1Database, id: string) {
   const record = await first<ImportRow>(db, 'SELECT * FROM imports WHERE id=? AND family_id=(SELECT family_id FROM family_preferences WHERE id=1)', id)
@@ -44,15 +59,11 @@ export async function getImport(db: D1Database, id: string) {
   return record
 }
 
-export const csvDateFormats = [
-  ['MM-DD-YYYY','%m-%d-%Y'],['DD.MM.YYYY','%d.%m.%Y'],['DD-MM-YYYY','%d-%m-%Y'],
-  ['YYYY-MM-DD','%Y-%m-%d'],['DD/MM/YYYY','%d/%m/%Y'],['YYYY/MM/DD','%Y/%m/%d'],
-  ['MM/DD/YYYY','%m/%d/%Y'],['D/MM/YYYY','%e/%m/%Y'],['YYYY.MM.DD','%Y.%m.%d'],
-]
+export const csvDateFormats = dateFormats
 
 export const templateForKind: Record<ImportKind,string> = {
   transactions: 'date*,amount*,name,currency,category,tags,account,notes\r\n05/15/2024,-45.99,Grocery Store,USD,Food,groceries|essentials,Checking Account,Monthly grocery run\r\n05/16/2024,1500.00,Salary,,Income,,Main Account,\r\n05/17/2024,-12.50,Coffee Shop,,,coffee,,\r\n',
-  trades: 'date*,ticker*,exchange_operating_mic,currency,qty*,price*,account,name\r\n05/15/2024,AAPL,XNAS,USD,10,150.00,Trading Account,Apple Inc. Purchase\r\n05/16/2024,GOOGL,XNAS,USD,-5,2500.00,Investment Account,Alphabet Inc. Sale\r\n',
+  trades: 'date*,ticker*,exchange_operating_mic,currency,qty*,price*,account,name\r\n05/15/2024,AAPL,XNAS,USD,10,150.00,Trading Account,Apple Inc. Purchase\r\n05/16/2024,GOOGL,XNAS,USD,-5,2500.00,Investment Account,Alphabet Inc. Sale\r\n05/17/2024,TSLA,XNAS,USD,2,700.50,Retirement Account,Tesla Inc. Purchase\r\n',
   accounts: 'Account type*,Name*,Balance*,Currency\r\nDepository,Main Checking Account,1000.00,VND\r\nSavings,Emergency Fund,5000.00,VND\r\nCredit Card,Rewards Card,-500.00,VND\r\n',
   mint: 'Date,Amount,Account Name,Description,Category,Labels,Currency,Notes,Transaction Type\r\n01/01/2024,-8.55,Checking,Starbucks,Food & Drink,Coffee|Breakfast,VND,Morning coffee,debit\r\n04/15/2024,2000,Savings,Paycheck,Income,,VND,Bi-weekly salary,credit\r\n',
 }
@@ -79,7 +90,7 @@ export async function importValues(db: D1Database, record: ImportRow): Promise<I
   }
   const household = 'family_id=(SELECT family_id FROM family_preferences WHERE id=1)'
   const [accounts,categories,tags] = await Promise.all([
-    rows<Account>(db, `SELECT * FROM visible_accounts WHERE ${household} AND status IN ('active','draft') ORDER BY name COLLATE NOCASE`),
+    importableAccounts(db,record.family_id),
     rows<Category>(db, `SELECT * FROM categories WHERE ${household} ORDER BY name COLLATE NOCASE,id`),
     rows<{id:string;name:string;color:string}>(db, `SELECT id,name,color FROM tags WHERE ${household} ORDER BY name COLLATE NOCASE`),
   ])
@@ -88,7 +99,7 @@ export async function importValues(db: D1Database, record: ImportRow): Promise<I
 }
 
 async function importAccountId(db: D1Database, value: unknown) {
-  const account = optional(value,'Account',64)
+  const account = optional(value,'Account',accountIdLength)
   if (account && !await first(db,'SELECT id FROM visible_accounts WHERE id=? AND family_id=(SELECT family_id FROM family_preferences WHERE id=1)',account))
     throw new InputError('Account not found.',404)
   return account
@@ -108,8 +119,10 @@ export async function createImport(db: D1Database, owner: string, kind: ImportKi
   const [account,preferences] = await Promise.all([importAccountId(db,accountInput),
     first<{date_format:string}>(db,'SELECT date_format FROM family_preferences WHERE id=1')])
   const dateFormat = kind === 'mint' ? '%m/%d/%Y' : preferences?.date_format ?? '%m-%d-%Y'
-  await sql(db, "INSERT INTO imports(id,owner_id,kind,filename,headers,account_id,mapping) VALUES (?,?,?,?,'[]',?,?)",
-    id,owner,kind,'import.csv',account,JSON.stringify({__configuration:{dateFormat}})).run()
+  const created = await sql(db, `INSERT INTO imports(id,owner_id,kind,filename,headers,account_id,mapping,family_id)
+    SELECT ?,u.id,?,?,'[]',?,?,u.family_id FROM users u JOIN family_preferences f ON f.id=1 AND f.family_id=u.family_id
+    WHERE u.id=? AND u.active=1`,id,kind,'import.csv',account,JSON.stringify({__configuration:{dateFormat}}),owner).run()
+  if (!created.meta.changes) throw new InputError('This account is no longer active.',403)
   return id
 }
 
@@ -165,7 +178,7 @@ export async function configureImport(db: D1Database, id: string, data: Input) {
 
 const maxCsvRows = 10000
 
-export async function setImportFile(db: D1Database, id: string, input: Input, completeRows?: string[][]) {
+export async function setImportFile(db: D1Database, id: string, input: Input, completeRows?: CsvCell[][]) {
   const record = await getImport(db,id)
   if (record.status !== 'draft') throw new InputError('This import is not a draft.',409)
   const headers = csvHeaders(input.headers)
@@ -177,7 +190,9 @@ export async function setImportFile(db: D1Database, id: string, input: Input, co
   if (separator !== ',' && separator !== ';') throw new InputError('Select a valid CSV separator.')
   const account = input.accountId === undefined ? record.account_id : await importAccountId(db,input.accountId)
   const uploadId = crypto.randomUUID()
-  const mapping = JSON.stringify({__configuration:previous.__configuration, __upload:{ id:uploadId, separator, expectedRows:expected }})
+  const preserveEmptyCells = completeRows!==undefined || input.preserveEmptyCells===true
+  const mapping = JSON.stringify({__configuration:previous.__configuration,
+    __upload:{ id:uploadId, separator, expectedRows:expected, preserveEmptyCells }})
   const statements = [
     sql(db, `UPDATE imports SET filename=?,headers=?,account_id=?,row_count=?,mapping=?
       WHERE id=? AND status='draft' AND mapping=? AND account_id IS ? RETURNING id`,
@@ -194,7 +209,7 @@ export async function setImportFile(db: D1Database, id: string, input: Input, co
         bytes += size
         end++
       }
-      statements.push(insertDraftRows(db,id,draftBatch(start+1,completeRows.slice(start,end),headers.length),mapping))
+      statements.push(insertDraftRows(db,id,draftBatch(start+1,completeRows.slice(start,end),headers.length,preserveEmptyCells),mapping))
       start = end
     }
   }
@@ -208,8 +223,10 @@ export async function createDraft(db: D1Database, owner: string, input: Input) {
   if (!Object.hasOwn(importKinds, kind)) throw new InputError('Invalid import type.')
   const headers = csvHeaders(input.headers)
   const id = crypto.randomUUID()
-  await sql(db, 'INSERT INTO imports(id,owner_id,kind,filename,headers) VALUES (?,?,?,?,?)',
-    id, owner, kind, required(input.filename, 'Filename'), JSON.stringify(headers)).run()
+  const created = await sql(db, `INSERT INTO imports(id,owner_id,kind,filename,headers,family_id)
+    SELECT ?,u.id,?,?,?,u.family_id FROM users u JOIN family_preferences f ON f.id=1 AND f.family_id=u.family_id
+    WHERE u.id=? AND u.active=1`,id,kind,required(input.filename,'Filename'),JSON.stringify(headers),owner).run()
+  if (!created.meta.changes) throw new InputError('This account is no longer active.',403)
   return id
 }
 
@@ -221,11 +238,11 @@ function csvHeaders(value: unknown): string[] {
   return value as string[]
 }
 
-function draftBatch(start: number, lines: unknown[], headerCount: number) {
+function draftBatch(start: number, lines: unknown[], headerCount: number,preserveEmptyCells:boolean) {
   const batch = lines.map((cells,index) => {
-    if (!Array.isArray(cells) || cells.some((value) => typeof value !== 'string'))
+    if (!Array.isArray(cells) || cells.some((value) => typeof value !== 'string' && !(preserveEmptyCells && value===null)))
       throw new InputError(`Row ${start+index} has invalid data or the wrong number of columns.`)
-    return { position:start+index, cells:Array.from({length:headerCount},(_,column)=>cells[column] ?? '') }
+    return { position:start+index, cells:Array.from({length:headerCount},(_,column)=>cells[column] ?? (preserveEmptyCells?null:'')) }
   })
   const serialized = JSON.stringify(batch)
   if (new TextEncoder().encode(serialized).byteLength > 350_000) throw new InputError('CSV batch is too large.',413)
@@ -249,7 +266,7 @@ export async function appendDraft(db: D1Database, id: string, input: Input) {
   if (upload?.expectedRows && input.uploadId !== upload.id) throw new InputError('This CSV upload was replaced. Restart the upload.',409)
   const limit = upload?.expectedRows ?? maxCsvRows
   if (start + input.rows.length - 1 > limit) throw new InputError(`CSV exceeds the maximum row count of ${limit}.`)
-  const serialized = draftBatch(start,input.rows,JSON.parse(record.headers).length)
+  const serialized = draftBatch(start,input.rows,JSON.parse(record.headers).length,upload?.preserveEmptyCells===true)
   const [, updated] = await db.batch([
     insertDraftRows(db,id,serialized,record.mapping),
     sql(db,`UPDATE imports SET row_count=(SELECT COUNT(*) FROM import_rows WHERE import_id=?)
@@ -287,34 +304,55 @@ function requiredEditValue(value: unknown) {
   return value
 }
 
-async function enqueue(env: Bindings, id: string) {
-  try { await env.JOBS.send({ id }) } catch {
-    // The pending D1 job remains available for the next scheduled delivery.
-    console.warn('Queue unavailable; scheduled dispatch will retry', { job: id })
-  }
+export async function enqueue(env: Bindings, id: string) {
+  await dispatchJob(env.JOBS,id)
 }
 
-function newRuleSyncJob(db:D1Database,ref:string,guard?:{query:string;args:string[]}) {
+export async function enqueueSync(env:Bindings,accountId?:string) {
+  const id = crypto.randomUUID()
+  const [,queued] = await env.DB.batch([expireSyncs(env.DB),insertSync(env.DB,id,accountId)])
+  if (queued.meta.changes) await enqueue(env,id)
+}
+
+export async function enqueueHouseholdMaintenance(env:Bindings,kind:'data_cache_clear'|'family_reset') {
+  const id = crypto.randomUUID()
+  const payload = JSON.stringify({kind})
+  const queued = await sql(env.DB,`INSERT INTO jobs(id,kind,ref,payload)
+    SELECT ?,'rebuild',f.family_id,? FROM family_preferences f WHERE f.id=1 AND NOT EXISTS (
+      SELECT 1 FROM jobs WHERE ref=f.family_id AND kind='rebuild' AND payload=? AND state IN ('pending','running')
+    )`,id,payload,payload).run()
+  if (queued.meta.changes) await enqueue(env,id)
+}
+
+function newRuleSyncJob(db:D1Database,ref:string,guard?:JobGuard) {
   const id=crypto.randomUUID()
   return {id,statement:sql(db,`INSERT INTO jobs(id,kind,ref,payload) SELECT ?,'rebuild',?,'{"kind":"rule_sync"}'
     ${guard ? `WHERE EXISTS(${guard.query})` : ''}`,id,ref,...(guard?.args ?? []))}
 }
 
-function newRuleJob(db:D1Database,rule:Rule) {
-  const id=crypto.randomUUID()
-  return {id,statement:sql(db,"INSERT INTO jobs(id,kind,ref,payload) VALUES (?,'rule',?,?)",
-    id,rule.id,JSON.stringify({rule,ignoreAttributeLocks:false}))}
+function newRuleJob(db:D1Database,ruleId:string,guard?:JobGuard) {
+  const id = crypto.randomUUID()
+  return {id,statement:sql(db,`INSERT INTO jobs(id,kind,ref) SELECT ?,'rule',?
+    ${guard ? `WHERE EXISTS(${guard.query})` : ''}`,id,ruleId,...(guard?.args??[]))}
 }
 
 async function ruleSyncStep(env:Bindings,job:Job) {
   const db=env.DB
-  const rules=await rows<Rule>(db,`SELECT * FROM rules WHERE active=1 AND ${familyRules} AND id>? ORDER BY id LIMIT 20`,job.cursor)
-  if(!rules.length) {
-    await complete(db,job.id).run()
+  const lease = "id=? AND state='running' AND lease=?"
+  const guard:JobGuard = {query:'SELECT 1 FROM jobs WHERE '+lease,args:[job.id,job.lease]}
+  if (job.ref.startsWith('refresh:') && !await first(db,'SELECT id FROM family_preferences WHERE id=1 AND family_id=?',job.ref.slice(8))) {
+    await completeLeasedJob(db,job).run()
     return false
   }
-  const ruleJobs=rules.map((rule)=>newRuleJob(db,rule))
-  await db.batch([...ruleJobs.map(({statement})=>statement),continueAt(db,job.id,rules[rules.length-1].id)])
+  const rules=await rows<{id:string}>(db,`SELECT id FROM rules WHERE active=1 AND ${familyRules} AND id>? ORDER BY id LIMIT 20`,job.cursor)
+  if(!rules.length) {
+    await completeLeasedJob(db,job).run()
+    return false
+  }
+  const ruleJobs=rules.map((rule)=>newRuleJob(db,rule.id,guard))
+  const progress=sql(db,`UPDATE jobs SET cursor=?,state='pending',lease=0,attempts=0 WHERE ${lease}`,rules.at(-1)!.id,...guard.args)
+  const result=await db.batch([...ruleJobs.map(({statement})=>statement),progress])
+  if (!result.at(-1)?.meta.changes) return false
   for(const {id} of ruleJobs) await enqueue(env,id)
   return true
 }
@@ -322,20 +360,20 @@ async function ruleSyncStep(env:Bindings,job:Job) {
 export async function scheduleAccountDeletion(env: Bindings, accountId: string) {
   const db = env.DB
   const account = await getAccount(db, accountId)
-  const importDependent = await first(db, `SELECT i.id FROM imports i
-    WHERE i.account_id = ? AND i.status IN ('processing','reverting') LIMIT 1`, account.id)
-  if (importDependent) throw new InputError('This account has an import in progress.', 409)
-
   const jobId = crypto.randomUUID()
-  const result = await db.batch([
-    sql(db, "UPDATE accounts SET deletion_status='pending_deletion',status='pending_deletion',updated_at=? WHERE id=? AND deletion_status='active'", new Date().toISOString(),account.id),
+  const [marked,queued] = await db.batch([
+    sql(db,`UPDATE accounts AS a SET deletion_status='pending_deletion',status='pending_deletion',updated_at=?
+      WHERE a.id=? AND a.deletion_status='active' AND NOT ${accountImportInProgress} RETURNING id`,new Date().toISOString(),account.id),
     sql(db, `INSERT INTO jobs(id,kind,ref,payload)
-      SELECT ?, 'account_delete', id, ? FROM accounts WHERE id=? AND deletion_status='pending_deletion'`, jobId,
+      SELECT ?,'account_delete',id,? FROM accounts WHERE id=? AND changes()=1 RETURNING id`,jobId,
       JSON.stringify({previous_status:account.status}),account.id),
-    touchLedger(db),
+    sql(db,'UPDATE ledger_revision SET revision=revision+1 WHERE id=1 AND changes()=1'),
   ])
-  if (result[0].meta.changes !== 1 || result[1].meta.changes !== 1)
+  if (!marked.results.length || !queued.results.length) {
+    if (await first(db,`SELECT a.id FROM accounts a WHERE a.id=? AND ${accountImportInProgress}`,account.id))
+      throw new InputError('This account has an import in progress.',409)
     throw new InputError('Account deletion is already scheduled.', 409)
+  }
   await enqueue(env, jobId)
 }
 
@@ -358,7 +396,7 @@ export async function submitImport(env: Bindings, id: string, data: Input) {
     mapping[field] = index
   }
   for (const field of mandatory[record.kind]) if (!(field in mapping)) throw new InputError('Select a column for ' + field + '.')
-  const account = data.account_id === undefined ? record.account_id : optional(data.account_id, 'Account', 64)
+  const account = data.account_id===undefined?record.account_id:optional(data.account_id,'Account',accountIdLength)
   if (account && !await first(db, 'SELECT id FROM visible_accounts WHERE id=? AND family_id=(SELECT family_id FROM family_preferences WHERE id=1)', account))
     throw new InputError('Account not found.', 404)
   const configuration = {
@@ -402,14 +440,15 @@ export async function submitImport(env: Bindings, id: string, data: Input) {
   }
   mapping.__resources = resources
   const jobId = crypto.randomUUID()
-  const cleanupAllowed = "SELECT 1 FROM jobs j JOIN imports i ON i.id=j.ref WHERE j.id=? AND i.status='failed'"
-  const transfers = record.status === 'failed' ? await unlinkImportTransfers(db,id,cleanupAllowed,jobId) : []
+  const accountTargets = [account,...Object.values(resources.account??{})].filter((target)=>target && target!=='__new__')
   const cleanup = 'WHERE import_id=? AND EXISTS(SELECT 1 FROM imports WHERE id=? AND status=\'failed\') AND EXISTS(SELECT 1 FROM jobs WHERE id=?)'
   const [queued] = await db.batch([
     sql(db, `INSERT INTO jobs(id,kind,ref,payload) SELECT ?,'import',id,? FROM imports i
-      WHERE id=? AND ${editableImportStatus} AND mapping=? AND account_id IS ? AND NOT ${importDependencies} RETURNING id`,
-      jobId, JSON.stringify(configuration), id, record.mapping, record.account_id),
-    ...transfers,
+      WHERE id=? AND ${editableImportStatus} AND mapping=? AND account_id IS ? AND NOT ${importDependencies}
+      AND NOT EXISTS(SELECT 1 FROM json_each(?) target WHERE NOT EXISTS(
+        SELECT 1 FROM visible_accounts a WHERE a.id=target.value AND a.family_id=i.family_id AND a.status<>'pending_deletion'
+      )) RETURNING id`,jobId,JSON.stringify({...configuration,exactAccountMapping:true,exactLabelMapping:true,preserveEditedNames:true}),id,record.mapping,record.account_id,
+      JSON.stringify(accountTargets)),
     sql(db, 'DELETE FROM entries ' + cleanup, id, id, jobId),
     sql(db, 'DELETE FROM accounts ' + cleanup, id, id, jobId),
     sql(db, 'DELETE FROM import_rates ' + cleanup, id, id, jobId),
@@ -467,7 +506,7 @@ export function importDate(raw: unknown, format='%m/%d/%Y',current=today()) {
       index++
     }
   }
-  pattern+='$'
+  // Rails Date.strptime consumes the configured date at the start of the cell.
   const match = new RegExp(pattern).exec(trimmed)
   if(!match) throw new InputError('Date does not match the selected date format.')
   const values: Record<string,string> = {}
@@ -497,7 +536,10 @@ function validateDraftRow(record: ImportRow, row: DraftRow, mapping: Record<stri
     try { decimal(value(field),label) }
     catch (error) { fieldErrors[field] = error instanceof InputError ? error.message : `${label} is invalid.` }
   }
-  try { currency(value('currency')) }
+  try {
+    if (!value('currency')) throw new InputError("Currency can't be blank.")
+    currency(value('currency'))
+  }
   catch (error) { fieldErrors.currency = error instanceof InputError ? error.message : 'Currency is invalid.' }
   return { ...row, values, fieldErrors, errors:Object.values(fieldErrors) }
 }
@@ -537,37 +579,57 @@ export async function inspectImportRows(db: D1Database, record: ImportRow, page=
   return { rows:page > totalPages ? lastPage : visible, invalidCount, totalPages, page:Math.min(page,totalPages), perPage }
 }
 
+async function importForJob(db:D1Database,job:Job,status:'processing'|'reverting') {
+  const record = await first<ImportRow>(db,`SELECT * FROM imports WHERE id=? AND status=?
+    AND family_id=(SELECT family_id FROM family_preferences WHERE id=1)`,job.ref,status)
+  if (!record) await sql(db,`UPDATE jobs SET state='complete',lease=0
+    WHERE id=? AND state='running' AND lease=? AND cursor=? AND attempts=?`,job.id,job.lease,job.cursor,job.attempts).run()
+  return record
+}
+
 async function importStep(env: Bindings, job: Job) {
   const db = env.DB
-  const record = await getImport(db, job.ref)
+  const record = await importForJob(db,job,'processing')
+  if (!record) return false
+  const configuration = job.payload ? JSON.parse(job.payload) : {}
+  const exactLabelMapping = configuration.exactLabelMapping===true
   const timeZone=await familyTimeZone(db)
   const todayDate=today(timeZone)
   const chunk = await rows<DraftRow>(db,
     'SELECT position,cells,edits FROM import_rows WHERE import_id = ? AND position > ? ORDER BY position LIMIT 15', job.ref, Number(job.cursor || 0))
   if (!chunk.length) {
-    if (record.kind === 'transactions' || record.kind === 'mint') await autoMatchImportedTransfers(db,record.id)
-    const syncJob=await first(db,'SELECT id FROM rules WHERE active=1 LIMIT 1') ? newRuleSyncJob(db,'import:'+record.id) : undefined
-    await db.batch([
+    const syncId = crypto.randomUUID()
+    const [,sync] = await importJobBatch(db,job,[
+      expireSyncs(db),
+      insertSync(db,syncId,undefined,{query:"SELECT 1 FROM imports WHERE id=? AND status='processing'",args:[record.id]}),
+      ...publishImportLabels(db,record.id,record.family_id,exactLabelMapping),
       sql(db, "UPDATE imports SET status='complete' WHERE id=?", record.id), complete(db, job.id), touchLedger(db),
-      ...(syncJob?[syncJob.statement]:[]),
     ])
-    if(syncJob) await enqueue(env,syncJob.id)
+    if (sync.meta.changes) await enqueue(env,syncId)
     return false
   }
   const mapping = JSON.parse(record.mapping) as Record<string, any>
-  const configuration = job.payload ? JSON.parse(job.payload) : {}
   const resources = configuration.resources ?? mapping.__resources ?? {}
   const format = configuration.numberFormat ?? mapping.__configuration?.numberFormat ?? '1,234.56'
   const dateFormat = configuration.dateFormat ?? mapping.__configuration?.dateFormat ?? '%m-%d-%Y'
   const household = 'family_id=(SELECT family_id FROM family_preferences WHERE id=1)'
   const [accounts, security, categories, merchants, availableTagList, defaultCurrency] = await Promise.all([
-    rows<Account>(db,`SELECT * FROM visible_accounts WHERE ${household} AND status IN ('active','draft')`), rows<Security>(db,'SELECT * FROM securities'),
+    rows<Account>(db,`SELECT * FROM visible_accounts WHERE ${household} AND status<>'pending_deletion'
+      UNION SELECT * FROM accounts WHERE ${household} AND import_id=? AND status<>'pending_deletion'`,record.id), rows<Security>(db,'SELECT * FROM securities'),
     rows<Category>(db,`SELECT * FROM categories WHERE ${household}`), rows<Merchant>(db,`SELECT * FROM merchants WHERE ${household}`),
     rows<{id:string;name:string;color:string}>(db,`SELECT id,name,color FROM tags WHERE ${household}`), familyCurrency(db),
   ])
-  const statements = chunk.flatMap((item) => {
+  const prepared = chunk.map((item)=>({item,data:importRowValues(item,record.kind,mapping,format,defaultCurrency)}))
+  const sameLabelName = (left:string,right:string)=>exactLabelMapping?left===right:left.toLowerCase()===right.toLowerCase()
+  const exactAccountMapping = configuration.exactAccountMapping===true
+  const accountIds = exactAccountMapping && !record.account_id && record.kind!=='accounts'
+    ? await importedAccountIds(record.id,prepared.flatMap(({data})=>{
+      const name = data.account?.trim()
+      const choice = name?mappedResource(resources,'account',name):undefined
+      return name && (choice==='__new__'||choice===undefined)?[name]:[]
+    })) : new Map<string,string>()
+  const statements = prepared.flatMap(({item,data})=>{
     try {
-      const data = importRowValues(item,record.kind,mapping,format,defaultCurrency)
       const id = record.id + ':' + item.position
       if (record.kind === 'accounts') {
         const selected = mappedResource(resources,'entity_type',data.entity_type) ?? ''
@@ -575,8 +637,8 @@ async function importStep(env: Bindings, job: Job) {
         if (!['depository','investment','property','vehicle','crypto','other_asset','credit_card','loan','other_liability'].includes(type))
           throw new InputError('Select an accountable type for ' + (data.entity_type ?? 'this row') + '.')
         const amount = decimal(data.amount,'Balance')
-        const account = accountInput({ name:required(data.name,'Account name'),type,currency:data.currency ?? defaultCurrency,
-          opening_balance:amount.toFixed(),opening_date:shiftDate(todayDate,-365*2) },undefined,timeZone)
+        const account = accountInput({ name:data.name,type,currency:data.currency ?? defaultCurrency,
+          opening_balance:amount.toFixed() },undefined,timeZone)
         return [insertAccount(db,id,account,record.id),openingAnchorStatement(db,id,account,record.id)]
       }
       const candidates = security.filter((s) => s.ticker.toUpperCase() === data.ticker?.toUpperCase() &&
@@ -589,20 +651,22 @@ async function importStep(env: Bindings, job: Job) {
         const selected = mappedResource(resources,'account',accountName)
         if (selected && selected !== '__new__') account = accounts.find((candidate) => candidate.id === selected)
         if (accountName && (selected === '__new__' || selected === undefined)) {
-          account = accounts.find((candidate) => candidate.name.toLowerCase() === accountName.toLowerCase())
-        }
-        if (!account && accountName && (selected === '__new__' || selected === undefined)) {
-          const id = record.id + ':account:' + Buffer.from(accountName).toString('hex')
-          const accountData=accountInput({ name:accountName,type:'depository',currency:defaultCurrency,opening_balance:'0',opening_date:shiftDate(todayDate,-365*2) },undefined,timeZone)
-          rowStatements.push(insertAccount(db,id,accountData,record.id))
-          rowStatements.push(openingAnchorStatement(db,id,accountData,record.id))
-          const importedAccount = { ...accountData, id, opening_balance:accountData.openingBalance, opening_date:accountData.openingDate } as unknown as Account
-          account = importedAccount
-          accounts.push(importedAccount)
+          const id = accountIds.get(accountName)??record.id+':account:'+Buffer.from(accountName).toString('hex')
+          // In-progress jobs from the older worker keep the same destination for every batch.
+          account = exactAccountMapping
+            ? accounts.find((candidate)=>candidate.id===id || (selected===undefined && candidate.name===accountName))
+            : accounts.find((candidate)=>candidate.name.toLowerCase()===accountName.toLowerCase())
+          if (!account) {
+            const accountData=accountInput({name:accountName,type:'depository',currency:defaultCurrency,opening_balance:'0',opening_date:todayDate},undefined,timeZone)
+            rowStatements.push(insertAccount(db,id,accountData,record.id))
+            account = {...accountData,id,opening_balance:accountData.openingBalance,opening_date:accountData.openingDate} as unknown as Account
+            accounts.push(account)
+          }
         }
       }
       if (!account) throw new InputError('Select or create an account for this row.')
       const day = importDate(data.date,dateFormat,todayDate)
+      if (record.kind==='mint') entryDate(day,timeZone)
       if (record.kind === 'trades') {
         if (candidates.length > 1) throw new InputError('More than one security has this ticker. Include its exchange code.')
         if (!instrument) {
@@ -614,47 +678,40 @@ async function importStep(env: Bindings, job: Job) {
             ON CONFLICT(ticker,exchange) DO NOTHING`,instrument.id,instrument.ticker,instrument.exchange,instrument.name,instrument.currency))
           security.push(instrument)
         }
-        const quantity = decimal(data.qty, 'Quantity').times(configuration.signageConvention === 'inflows_positive' ? 1 : -1)
-        const price = decimal(data.price, 'Price')
+        const quantity = decimal(data.qty,'Quantity',48)
+        const price = decimal(data.price,'Price',48)
+        const signed = configuration.signageConvention==='inflows_positive'?quantity:quantity.negated()
+        const amount = decimal(signed.times(price).toFixed(),'Amount')
         return [...rowStatements,insertEntry(db,id,{accountId:account.id,kind:'trade',date:day,name:data.name ?? instrument.ticker,currency:data.currency ?? defaultCurrency,
-          amount:quantity.times(price).toFixed(),security:instrument.id,price:price.toFixed(),quantity:quantity.toFixed(),importId:record.id})]
+          amount:amount.toFixed(),security:instrument.id,price:price.toDecimalPlaces(4).toFixed(),
+          quantity:quantity.toDecimalPlaces(4).toFixed(),importId:record.id})]
       }
       let amount = decimal(data.amount)
       if(configuration.amountTypeStrategy === 'custom_column') amount=amount.times(data.entity_type === configuration.amountTypeInflowValue ? -1 : 1)
       else amount=amount.times(configuration.signageConvention === 'inflows_positive' ? -1 : 1)
-      const direction = amount.isNegative() ? 'income' : 'expense'
       const categoryName = data.category?.trim() ?? ''
       const selectedCategory=mappedResource(resources,'category',categoryName)
       let category = selectedCategory && selectedCategory !== '__new__' ? categories.find((c)=>c.id===selectedCategory) : undefined
       const createCategory = selectedCategory === '__new__' || selectedCategory === undefined
-      if (!category && categoryName && createCategory) category = categories.find((c) => c.name.toLowerCase() === categoryName.toLowerCase())
-      if(!category && categoryName && createCategory) {
-        const categoryId=record.id+':category:'+Buffer.from(categoryName.toLowerCase()+direction).toString('hex')
-        category={id:categoryId,name:categoryName,classification:direction,color:'#6578af',icon:'tag',parent_id:null}
-        rowStatements.push(sql(db,"INSERT INTO categories(id,name,classification,color,icon,created_at,updated_at) VALUES (?,?,?,'#6172f3','shapes',?,?) ON CONFLICT(name,classification) DO NOTHING",categoryId,categoryName,direction,new Date().toISOString(),new Date().toISOString()))
-        categories.push(category)
-      }
+      if (!category && categoryName && createCategory) category = categories.find(({name})=>sameLabelName(name,categoryName))
+      const newCategory = !category && categoryName && createCategory?categoryName:null
       const merchant = merchants.find((m) => m.name.toLowerCase() === data.merchant?.toLowerCase())
-      const name=(data.name ?? '').trim() || 'Imported item'
+      const name = configuration.preserveEditedNames ? (data.name??'Imported item') : (data.name??'').trim()||'Imported item'
+      if (record.kind==='mint' && !name.trim()) throw new InputError("Name can't be blank.")
       const tags=importTags(data.tags)
-      const tagIds: string[]=[]
+      const tagReferences:ImportTag[] = []
       for(const rawTag of tags) {
         const selected=mappedResource(resources,'tags',rawTag)
         const createTag = selected === '__new__' || selected === undefined
         const existing=selected && selected !== '__new__' ? availableTagList.find((item)=>item.id===selected) :
-          createTag && rawTag ? availableTagList.find((item)=>item.name.toLowerCase()===rawTag.toLowerCase()) : undefined
-        if(existing) tagIds.push(existing.id)
-        else if(rawTag && createTag) {
-          const tagId=record.id+':tag:'+Buffer.from(rawTag.toLowerCase()).toString('hex')
-          rowStatements.push(sql(db,"INSERT INTO tags(id,name,color,created_at,updated_at) VALUES (?,?,?, ?,?) ON CONFLICT(name) DO NOTHING",tagId,rawTag,'#e99537',new Date().toISOString(),new Date().toISOString()))
-          tagIds.push(tagId)
-          availableTagList.push({id:tagId,name:rawTag,color:'#e99537'})
-        }
+          createTag && rawTag ? availableTagList.find(({name})=>sameLabelName(name,rawTag)) : undefined
+        if(existing) tagReferences.push({id:existing.id})
+        else if(rawTag && createTag) tagReferences.push({name:rawTag})
       }
       rowStatements.push(insertEntry(db, id, { accountId: account.id, date: day, name,
-        amount: amount.toFixed(), currency: currency(data.currency ?? defaultCurrency), notes: optional(data.notes, 'Notes', 4096),
+        amount: amount.toFixed(), currency: currency(data.currency ?? defaultCurrency), notes: data.notes??'',
         category: category?.id, merchant: merchant?.id, importId: record.id,categoryLocked:false,merchantLocked:false }))
-      for(const tagId of tagIds) rowStatements.push(sql(db,'INSERT OR IGNORE INTO entry_tags(entry_id,tag_id) VALUES (?,?)',id,tagId))
+      if (newCategory || tagReferences.length) rowStatements.push(stageImportLabels(db,id,newCategory,tagReferences))
       return rowStatements
     } catch (error) {
       if (error instanceof InputError) throw new InputError(`Row ${item.position}: ${error.message}`)
@@ -662,135 +719,104 @@ async function importStep(env: Bindings, job: Job) {
     }
   })
   const cursor = chunk[chunk.length - 1].position
-  await db.batch([
+  await importJobBatch(db,job,[
     ...statements,
     sql(db, 'UPDATE imports SET processed = ? WHERE id = ?', cursor, record.id),
-    continueAt(db, job.id, String(cursor)),
+    sql(db,"UPDATE jobs SET cursor=?,state='pending',lease=0,attempts=0 WHERE id=?",String(cursor),job.id),
   ])
   return true
 }
 
 async function revertStep(env:Bindings, job: Job) {
   const db = env.DB
-  const record = await getImport(db,job.ref)
-  if (record.status !== 'reverting') {
-    await complete(db,job.id).run()
-    return false
-  }
+  const record = await importForJob(db,job,'reverting')
+  if (!record) return false
   const id = record.id
   const allowed = `SELECT i.id FROM imports i WHERE i.id=? AND i.status='reverting' AND NOT ${importDependencies}`
-  const transfers = await unlinkImportTransfers(db,id,allowed,id)
-  const syncJob = await first(db,'SELECT id FROM rules WHERE active=1 LIMIT 1')
-    ? newRuleSyncJob(db,'revert:'+id,{query:allowed,args:[id]}) : undefined
-  const cleanup = [...transfers, ...['entries','accounts','import_rates','import_prices'].map((table)=>
-    sql(db,`DELETE FROM ${table} WHERE import_id IN (${allowed})`,id)), ...(syncJob ? [syncJob.statement] : [])]
-  const result = await db.batch([...cleanup,
+  const syncId = crypto.randomUUID()
+  const cleanup = [...['entries','accounts','import_rates','import_prices'].map((table)=>
+    sql(db,`DELETE FROM ${table} WHERE import_id IN (${allowed})`,id)),expireSyncs(db)]
+  const reverted = "EXISTS(SELECT 1 FROM imports WHERE id=? AND status='draft')"
+  const result = await importJobBatch(db,job,[...cleanup,
+    insertSync(db,syncId,undefined,{query:allowed,args:[id]}),
     sql(db,`UPDATE imports SET status='draft',failure_kind=NULL,processed=0,error=NULL WHERE id IN (${allowed}) RETURNING id`,id),
-    complete(db,job.id),touchLedger(db),
+    sql(db,`UPDATE jobs SET state='complete',lease=0 WHERE id=? AND ${reverted}`,job.id,id),
+    sql(db,`UPDATE ledger_revision SET revision=revision+1 WHERE id=1 AND ${reverted}`,id),
   ])
-  if (!result[cleanup.length].results.length) throw new InputError(importRemovalBlocked,409)
-  if (syncJob) await enqueue(env,syncJob.id)
+  if (!result[cleanup.length+1].results.length) throw new InputError(importRemovalBlocked,409)
+  if (result[cleanup.length].meta.changes) await enqueue(env,syncId)
   return false
 }
 
-export async function runRule(env: Bindings, id: string, ignoreAttributeLocks = false) {
+export async function runRule(env:Bindings,id:string) {
   const rule = await findRule(env.DB,id)
   if (!rule?.active) throw new InputError('Rule is inactive or does not exist.',404)
-  const jobId = crypto.randomUUID()
-  await sql(env.DB, "INSERT INTO jobs(id,kind,ref,payload) VALUES (?,'rule',?,?)", jobId, id, JSON.stringify({rule,ignoreAttributeLocks})).run()
-  await enqueue(env, jobId)
-}
-
-async function ruleStep(env: Bindings, job: Job) {
-  const db = env.DB
-  if (!await findRule(db,job.ref)) {
-    await complete(db,job.id).run()
-    return false
-  }
-  const payload = JSON.parse(job.payload ?? '{}') as {rule?:Rule;ignoreAttributeLocks?:boolean}
-  const rule = payload.rule ?? JSON.parse(job.payload ?? '{}') as Rule
-  const ignoreLocks=payload.ignoreAttributeLocks === true
-  const batch = await rows<Entry>(db,
-    `SELECT e.* FROM ledger e JOIN visible_accounts a ON a.id=e.account_id WHERE ${ruleTransactions} AND e.id>? ORDER BY e.id LIMIT 20`,job.cursor)
-  if (!batch.length) {
-    await complete(db, job.id).run()
-    return false
-  }
-  const selector=JSON.stringify(batch.map((entry)=>entry.id))
-  for (const action of actionsFor(rule)) {
-    const current=await rows<Entry>(db,`SELECT e.* FROM ledger e JOIN visible_accounts a ON a.id=e.account_id
-      WHERE e.id IN (SELECT value FROM json_each(?)) AND ${ruleTransactions} ORDER BY e.id`,selector)
-    const subset=current.filter((entry)=>matchesRule(entry,rule))
-    if(!subset.length) continue
-    const actionSelector=JSON.stringify(subset.map((entry)=>entry.id))
-    const statements: D1PreparedStatement[] = []
-    if (action.kind === 'ai_category' || action.kind === 'ai_merchant') {
-      const task = action.kind === 'ai_category' ? 'category' : 'merchant'
-      const candidates = task === 'category'
-        ? await rows<Category>(db, 'SELECT id,name,classification FROM categories') : await rows<Merchant>(db, 'SELECT id,name FROM merchants')
-      const pending = subset.filter((e) => task === 'category' ? !e.category_locked : !e.merchant_locked)
-      if (pending.length) {
-        const answers = await enrich(env, task, {
-          candidates, entries: pending.map((e) => ({ id: e.id,
-            name: e.name.replace(/\b\d{7,}\b/g, '[redacted]'), amount: e.amount, currency: e.currency, direction: e.amount.startsWith('-') ? 'income' : 'expense' })),
-        })
-        for (const answer of answers) {
-          if (!answer.value) continue
-          if (task === 'category') {
-            const target = (candidates as Category[]).find((c) => c.id === answer.value)
-            const entry = pending.find((e) => e.id === answer.id)
-            if (!target || !entry || target.classification !== (entry.amount.startsWith('-') ? 'income' : 'expense')) continue
-            statements.push(sql(db, 'UPDATE entries SET category_id = ? WHERE id=? AND category_locked=0', target.id, answer.id))
-          } else {
-            const identified = candidates.find((m) => m.id === answer.value || m.name.toLowerCase() === answer.value?.toLowerCase())
-            if (identified) {
-              statements.push(sql(db, 'UPDATE entries SET merchant_id = ? WHERE id=? AND merchant_locked=0', identified.id, answer.id))
-            } else {
-              statements.push(sql(db, 'INSERT INTO merchants(id,name) VALUES (?,?) ON CONFLICT(name) DO NOTHING', crypto.randomUUID(), answer.value))
-              statements.push(sql(db, 'UPDATE entries SET merchant_id=(SELECT id FROM merchants WHERE name=?) WHERE id=? AND merchant_locked=0', answer.value, answer.id))
-            }
-          }
-        }
-      }
-    } else {
-      const where = ' WHERE id IN (SELECT value FROM json_each(?))'
-      if (action.kind === 'category') statements.push(sql(db, "UPDATE entries SET category_id=?" + where + (ignoreLocks?'': ' AND category_locked=0'), action.value, actionSelector))
-      if (action.kind === 'merchant') statements.push(sql(db, "UPDATE entries SET merchant_id=?" + where + (ignoreLocks?'': ' AND merchant_locked=0'), action.value, actionSelector))
-      if (action.kind === 'rename') statements.push(sql(db, "UPDATE entries SET name=?" + where + (ignoreLocks?'': ' AND name_locked=0'), action.value, actionSelector))
-      if (action.kind === 'tag') {
-        const unlocked='e.id IN (SELECT value FROM json_each(?)) AND (? OR e.tag_locked=0)'
-        statements.push(sql(db, `DELETE FROM entry_tags WHERE entry_id IN (SELECT e.id FROM entries e WHERE ${unlocked})`,actionSelector,Number(ignoreLocks)))
-        statements.push(sql(db, `INSERT OR IGNORE INTO entry_tags(entry_id,tag_id) SELECT e.id,? FROM entries e WHERE ${unlocked}`,
-          action.value,actionSelector,Number(ignoreLocks)))
-      }
-    }
-    if(statements.length) await db.batch([...statements,touchLedger(db)])
-  }
-  await continueAt(db, job.id, batch[batch.length - 1].id).run()
-  return true
+  const job = newRuleJob(env.DB,rule.id)
+  await job.statement.run()
+  await enqueue(env,job.id)
 }
 
 function complete(db: D1Database, id: string) {
   return sql(db, "UPDATE jobs SET state='complete',lease=0 WHERE id=?", id)
 }
 
-function continueAt(db: D1Database, id: string, cursor: string) {
-  return sql(db, "UPDATE jobs SET cursor=?,state='pending',lease=0,attempts=0 WHERE id=?", cursor, id)
+async function recordImportJobFailure(db:D1Database,job:Job,kind:'import'|'revert',error:unknown,message:string) {
+  if (lostImportClaim(error)) return
+  const retry = !(error instanceof InputError) && job.attempts<4
+  const statements = retry ? [sql(db,"UPDATE jobs SET state='pending',lease=0 WHERE id=?",job.id)] : [
+    sql(db,"UPDATE imports SET status='failed',failure_kind=?,error=? WHERE id=?",kind,message,job.ref),
+    sql(db,"UPDATE jobs SET state='failed',lease=0,error=? WHERE id=?",message,job.id),
+    touchLedger(db),
+  ]
+  try {
+    await importJobBatch(db,job,statements)
+  } catch (failure) {
+    if (lostImportClaim(failure)) return
+    throw failure
+  }
+  if (retry) throw error
+}
+
+async function syncStep(env:Bindings,job:SyncJob) {
+  const db = env.DB
+  if (job.sync_scope==='family' && job.cursor!=='children') {
+    const rules = newRuleSyncJob(db,'refresh:'+job.sync_family_id,{query:ownsSync,args:[job.id,job.lease]})
+    const [children,ruleDispatch,waiting] = await db.batch<{id:string}>([
+      createAccountSyncs(db,job),rules.statement,waitForAccountSyncs(db,job),
+    ])
+    if (ruleDispatch.meta.changes) await enqueue(env,rules.id)
+    for (const {id} of children.results) await enqueue(env,id)
+    if (waiting.meta.changes && !children.results.length) await enqueue(env,job.id)
+    return
+  }
+  const anotherPass = await performSync(env,job)
+  if (anotherPass) await enqueue(env,job.id)
+  else if (job.sync_parent_id && await readySyncParent(db,job.sync_parent_id)) await enqueue(env,job.sync_parent_id)
 }
 
 export async function processJob(env: Bindings, id: string) {
   const db = env.DB
   const job = await sql(db, `UPDATE jobs SET state='running',lease=unixepoch()+120,attempts=attempts+1
-    WHERE id=? AND (state='pending' OR (state='running' AND lease <= unixepoch())) RETURNING *`, id).first<Job>()
+    WHERE id=? AND (state='pending' OR (state='running' AND lease <= unixepoch()))
+      AND NOT (${waitingForSyncChildren}) RETURNING *`, id).first<Job>()
   if (!job) return
   try {
     let again = false
     if (job.kind === 'import') again = await importStep(env, job)
     if (job.kind === 'revert') again = await revertStep(env, job)
-    if (job.kind === 'rule') again = await ruleStep(env, job)
-    if (job.kind === 'rebuild') {
+    if (job.kind === 'rule') {
+      for (const delivery of await ruleStep(env,job)) await enqueue(env,delivery)
+    }
+    if (job.kind === 'auto_categorize') await autoCategorizeJob(env,job)
+    if (job.kind === 'auto_detect_merchants') await autoDetectMerchantsJob(env,job)
+    if (job.sync_scope && job.sync_family_id) {
+      await syncStep(env,{...job,sync_scope:job.sync_scope,sync_family_id:job.sync_family_id})
+    } else if (job.kind === 'rebuild') {
       const payload=JSON.parse(job.payload??'{}') as {kind?:string}
       if(payload.kind==='rule_sync') again=await ruleSyncStep(env,job)
+      else if(payload.kind==='data_cache_clear') await db.batch([...invalidateHouseholdCache(db,job),completeLeasedJob(db,job)])
+      else if(payload.kind==='family_reset') await resetHousehold(db,job)
+      else if(payload.kind==='user_purge') await purgeUser(db,job)
       else {
         await env.COMPUTE.getByName('report').report()
         await complete(db, job.id).run()
@@ -804,16 +830,18 @@ export async function processJob(env: Bindings, id: string) {
   } catch (error) {
     const known = error instanceof InputError
     const message = known ? error.message : 'The job did not complete. Check the configuration and try again.'
-    if (!known && job.attempts < 4) {
-      await sql(db, "UPDATE jobs SET state='pending',lease=0 WHERE id=?", job.id).run()
-      throw error
+    if (job.kind==='import' || job.kind==='revert') return recordImportJobFailure(db,job,job.kind,error,message)
+    const userPurge = job.kind==='rebuild'&&job.payload===userPurgePayload
+    const guarded = job.sync_scope || job.kind==='rule'||job.kind==='auto_categorize'||job.kind==='auto_detect_merchants'||userPurge||
+      (job.kind==='rebuild'&&['data_cache_clear','family_reset','rule_sync'].some((kind)=>job.payload===JSON.stringify({kind})))
+    const ownership = guarded?" AND state='running' AND lease=?":''
+    const lease = guarded?[job.lease]:[]
+    if (!known && (job.attempts < 4 || userPurge)) {
+      const retry = await sql(db,"UPDATE jobs SET state='pending',lease=0 WHERE id=?"+ownership,job.id,...lease).run()
+      if (retry.meta.changes) throw error
+      return
     }
-    const patch = [sql(db, "UPDATE jobs SET state='failed',lease=0,error=? WHERE id=?", message, job.id)]
-    if (job.kind === 'import' || job.kind === 'revert') {
-      patch.push(sql(db, "UPDATE imports SET status='failed',failure_kind=?,error=? WHERE id=? AND status=?",
-        job.kind,message,job.ref,job.kind==='import' ? 'processing' : 'reverting'))
-      patch.push(touchLedger(db))
-    }
+    const patch = [sql(db,"UPDATE jobs SET state='failed',lease=0,error=? WHERE id=?"+ownership,message,job.id,...lease)]
     if (job.kind === 'account_delete') {
       let previousStatus='active'
       try { previousStatus=String((JSON.parse(job.payload ?? '{}') as {previous_status?:string}).previous_status ?? 'active') } catch {}
@@ -822,6 +850,7 @@ export async function processJob(env: Bindings, id: string) {
       patch.push(touchLedger(db))
     }
     await db.batch(patch)
+    if (job.sync_parent_id && await readySyncParent(db,job.sync_parent_id)) await enqueue(env,job.sync_parent_id)
   }
 }
 
@@ -839,8 +868,10 @@ export async function queueJobs(batch: MessageBatch<JobMessage>, env: Bindings) 
 export async function scheduleJobs(env: Bindings) {
   const db = env.DB
   const currentDay=await familyToday(db)
+  await expireSyncs(db).run()
   const jobs = await rows<{ id: string }>(db,
-    "SELECT id FROM jobs WHERE state='pending' OR (state='running' AND lease <= unixepoch()) ORDER BY created_at LIMIT 20")
+    `SELECT id FROM jobs WHERE (state='pending' OR (state='running' AND lease <= unixepoch()))
+      AND NOT (${waitingForSyncChildren}) ORDER BY created_at LIMIT 20`)
   if (jobs.length) await env.JOBS.sendBatch(jobs.map(({ id }) => ({ body: { id } })))
   await scheduleFamilyExports(env)
   await db.batch([

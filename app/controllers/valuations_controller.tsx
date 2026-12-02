@@ -11,6 +11,7 @@ import { ValuationDrawer } from '../views/valuations/show'
 import { ValuationHeader } from '../views/valuations/_header'
 import { ValuationRow } from '../views/valuations/_valuation'
 import { Money, decimal } from '../../lib/money'
+import { accountPageId } from '../helpers/accounts_helper'
 
 export const valuationRoutes = new Hono<Environment>()
 const stream = 'text/vnd.turbo-stream.html'
@@ -32,8 +33,6 @@ function draftFrom(data: ValuationFields, fallback: ValuationDraft): ValuationDr
 function validationMessage(c: AppContext, error: unknown) {
   if (c.req.header('Accept')?.includes('application/json')) throw error
   if (error instanceof InputError && error.status === 422) return error.message
-  if (error instanceof Error && error.message.includes('UNIQUE constraint failed: entries.account_id, entries.date'))
-    return 'This account already has a valuation for this date.'
   throw error
 }
 
@@ -81,12 +80,12 @@ async function confirmation(c: AppContext, data: ValuationFields, existing?: Ent
   const postPath=existing ? `/valuations/${existing.id}` : '/valuations'
   return render(c,title,<Dialog title={title}>
     <form method="post" action={postPath} data-turbo-frame={existing?'_top':undefined} data-controller={existing?'account-page':undefined}
-      data-account-page-id-value={existing?`account_${account.id}_container`:undefined}
+      data-account-page-id-value={existing?accountPageId(account.id):undefined}
       data-action={existing?'turbo:submit-end->DS--dialog#closeOnSuccess turbo:submit-end->account-page#refresh':undefined} class="space-y-4">
       {existing ? <input type="hidden" name="_method" value="patch" /> : <input type="hidden" name="entry[account_id]" value={account.id} />}
       <input type="hidden" name="entry[date]" value={day} />
       <input type="hidden" name="entry[amount]" value={amount} />
-      <ConfirmationContents account={account} day={day} amount={amount} cash={cash} updating={Boolean(existing)} />
+      <ConfirmationContents account={account} day={day} amount={amount} cash={cash} updating={Boolean(existing)} locale={c.get('user').family_locale} />
       <Buttonish type="submit" classes="w-full justify-center">{existing ? 'Update' : 'Confirm'}</Buttonish>
     </form>
   </Dialog>,200,{frame:'modal'})
@@ -112,7 +111,8 @@ valuationRoutes.post('/valuations',async(c)=>{
   const data=await form(c)
   const account = await getAccount(c.env.DB, inputValue(data,'account_id'))
   try {
-    await saveValuation(c.env.DB, { account_id:account.id, date:inputValue(data,'date'), amount:inputValue(data,'amount'), notes:inputValue(data,'notes') })
+    await saveValuation(c.env.DB,{account_id:account.id,date:inputValue(data,'date'),amount:inputValue(data,'amount'),notes:inputValue(data,'notes')},
+      undefined,c.env.JOBS)
   } catch (error) {
     const message = validationMessage(c, error)
     const timeZone = await familyTimeZone(c.env.DB)
@@ -130,7 +130,7 @@ valuationRoutes.post('/valuations',async(c)=>{
 
 valuationRoutes.get('/valuations/:id', async (c) => {
   const [entry, currentDay] = await Promise.all([valuationEntry(c,c.req.param('id')),familyToday(c.env.DB)])
-  return render(c, entry.name, <ValuationDrawer entry={entry} draft={{ date:entry.date, amount:entry.amount }} today={currentDay} />, 200, { frame:'drawer' })
+  return render(c, entry.name, <ValuationDrawer entry={entry} draft={{ date:entry.date, amount:entry.amount }} today={currentDay} locale={c.get('user').family_locale} />, 200, { frame:'drawer' })
 })
 valuationRoutes.on(['PUT','PATCH','POST'],'/valuations/:id',async(c)=>{
   const entry=await valuationEntry(c,c.req.param('id'))
@@ -151,25 +151,25 @@ valuationRoutes.on(['PUT','PATCH','POST'],'/valuations/:id',async(c)=>{
     }
     const present = (value:string|string[]|undefined)=>Array.isArray(value) || Boolean(value?.trim())
     if (present(dateValue) && present(amountValue)) {
-      await saveValuation(c.env.DB,{account_id:accountId,date:dateValue,amount:amountValue},entry.id)
+      await saveValuation(c.env.DB,{account_id:accountId,date:dateValue,amount:amountValue},entry.id,c.env.JOBS)
     }
   } catch (error) {
     const message = validationMessage(c, error)
     const draft = draftFrom(data, { date:entry.date, amount:entry.amount, notes:entry.notes ?? undefined })
     const currentDay = await familyToday(c.env.DB)
-    return renderInvalidValuation(c, entry.name, <ValuationDrawer entry={entry} draft={draft} today={currentDay} error={message} />, 'drawer')
+    return renderInvalidValuation(c, entry.name, <ValuationDrawer entry={entry} draft={draft} today={currentDay} error={message} locale={c.get('user').family_locale} />, 'drawer')
   }
   if (c.req.header('Accept')?.includes(stream)) {
     const updated = await valuationEntry(c,entry.id)
     return c.html(<>
-      <turbo-stream action="replace" target={`header_entry_${entry.id}`}><template><ValuationHeader entry={updated} /></template></turbo-stream>
+      <turbo-stream action="replace" target={`header_entry_${entry.id}`}><template><ValuationHeader entry={updated} locale={c.get('user').family_locale} /></template></turbo-stream>
       <turbo-stream action="replace" target={`entry_${entry.id}`}><template><ValuationRow entry={updated} /></template></turbo-stream>
     </>,200,streamHeaders)
   }
   return redirect(c,backPath(c,`/accounts/${accountId}`),'Entry updated')
 })
 async function destroyValuation(c:AppContext,entry:Entry) {
-  await deleteEntry(c.env.DB,entry.id)
+  await deleteEntry(c.env.DB,entry.id,c.env.JOBS)
   return redirect(c,backPath(c,`/accounts/${entry.account_id}`),'Entry deleted')
 }
 

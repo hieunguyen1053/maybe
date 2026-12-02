@@ -3,22 +3,28 @@ import type { Child } from 'hono/jsx'
 import { Activity, ArrowRightLeft, Bitcoin, CarFront, ChartLine, CircleMinus, CirclePlus, House, Landmark, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Box, Calendar, ChartPie, ChevronDown, ChevronLeft, ChevronRight, CreditCard, Trash2,
   Ambulance, Apple, Award, Baby, Battery, BedSingle, Beer, Bluetooth, Book, Briefcase, Building, Bus, Camera, CircleDollarSign, CookingPot, Cookie, CornerDownRight,
   Download, Dices, Dog, Drama, Drill, Drum, Dumbbell, Ellipsis, Gamepad2, GitBranch, GraduationCap, HandCoins, HandHelping, HardDriveUpload, Heart, IceCreamCone,
-  Info, Layers, Lightbulb, ListFilter, LogOut, Map, Megaphone, MessageCircleQuestion, Minus, Palette, PanelLeft, Phone, PiggyBank, Pill, Pizza, Plane, Plus, Printer, Puzzle, Ribbon,
+  Hash, Info, Layers, Lightbulb, ListFilter, LogOut, Map, Megaphone, MessageCircleQuestion, MessageSquareMore, Minus, Palette, PanelLeft, Phone, PiggyBank, Pill, Pizza, Plane, Plus, Printer, Puzzle, Ribbon,
   Pencil, RefreshCw, Search, Settings, Shapes, Store, Tags, TriangleAlert, Wallet, X } from 'lucide-static'
-import { Check, CornerDownLeft, Keyboard, Link2, ShieldPlus, Tag, Ticket, Trees } from 'lucide-static'
+import { Banknote, Bolt, ChartArea, Check, CircleAlert, CircleCheck, CircleDashed, CircleUser, CircleX, Copy, CornerDownLeft, Database, FolderPen, Frown, ImagePlus, Key, Keyboard,
+  Link2, PencilLine, Settings2, ShieldCheck, ShieldPlus, Sparkles, Tag, Ticket, Trees, Users } from 'lucide-static'
 
 const icons = {
   'arrow-right-left': ArrowRightLeft, 'minus-circle': CircleMinus, 'plus-circle': CirclePlus, bitcoin: Bitcoin, 'car-front': CarFront,
   'chart-line': ChartLine, house: House, landmark: Landmark, 'hand-coins': HandCoins, activity: Activity, 'arrow-down': ArrowDown, 'arrow-left': ArrowLeft, 'arrow-right': ArrowRight, 'arrow-up': ArrowUp, 'arrow-up-down': ArrowUpDown, box: Box,
   calendar: Calendar, 'pie-chart': ChartPie, 'chevron-down': ChevronDown, 'chevron-left': ChevronLeft, 'chevron-right': ChevronRight, pencil: Pencil,
+  'pencil-line': PencilLine, 'folder-pen': FolderPen, sparkles: Sparkles,
   ambulance: Ambulance, apple: Apple, award: Award, baby: Baby, battery: Battery, 'bed-single': BedSingle, beer: Beer, bluetooth: Bluetooth, book: Book,
   briefcase: Briefcase, building: Building, bus: Bus, camera: Camera, 'circle-dollar-sign': CircleDollarSign, 'cooking-pot': CookingPot, cookie: Cookie,
   'corner-down-right': CornerDownRight, dices: Dices, dog: Dog, drama: Drama, drill: Drill, drum: Drum, dumbbell: Dumbbell, 'gamepad-2': Gamepad2,
   'graduation-cap': GraduationCap, 'hand-helping': HandHelping, heart: Heart, 'ice-cream-cone': IceCreamCone, lightbulb: Lightbulb, phone: Phone,
   'piggy-bank': PiggyBank, pill: Pill, pizza: Pizza, plane: Plane, printer: Printer, puzzle: Puzzle, ribbon: Ribbon, 'shield-plus': ShieldPlus,
   tag: Tag, ticket: Ticket, trees: Trees, check: Check, 'link-2': Link2, keyboard: Keyboard, 'corner-down-left': CornerDownLeft,
+  bolt: Bolt, 'circle-alert': CircleAlert, 'circle-check': CircleCheck, 'circle-dashed': CircleDashed, 'circle-user': CircleUser, 'circle-x': CircleX,
+  database: Database, key: Key, 'shield-check': ShieldCheck,
+  banknote: Banknote, 'area-chart': ChartArea, copy: Copy, frown: Frown, 'image-plus': ImagePlus, 'settings-2': Settings2, users: Users,
   'credit-card': CreditCard, download: Download, ellipsis: Ellipsis, 'git-branch': GitBranch, 'hard-drive-upload': HardDriveUpload,
-  info: Info, layers: Layers, 'list-filter': ListFilter, 'log-out': LogOut, map: Map, megaphone: Megaphone, 'message-circle-question': MessageCircleQuestion, palette: Palette, 'panel-left': PanelLeft, plus: Plus,
+  hash: Hash, info: Info, layers: Layers, 'list-filter': ListFilter, 'log-out': LogOut, map: Map, megaphone: Megaphone, 'message-circle-question': MessageCircleQuestion, palette: Palette, 'panel-left': PanelLeft, plus: Plus,
+  'message-square-more': MessageSquareMore,
   'refresh-cw': RefreshCw, search: Search, settings: Settings, shapes: Shapes, store: Store, tags: Tags, 'trash-2': Trash2, 'triangle-alert': TriangleAlert, wallet: Wallet, minus: Minus, x: X,
 } as const
 
@@ -44,24 +50,25 @@ const variants = {
   icon_inverse: 'bg-inverse hover:bg-inverse-hover',
 }
 
-export function Buttonish({ href, icon, children, variant = 'primary', classes, frame, label, action, type = 'button', id }: {
+export function Buttonish({ href, icon, children, variant = 'primary', classes, frame, label, action, type = 'button', id, disabled }: {
   href?: string; icon?: IconName; children?: Child; variant?: keyof typeof variants; classes?: string; frame?: string
-  label?: string; action?: string; type?: 'button' | 'submit'; id?: string
+  label?: string; action?: string; type?: 'button' | 'submit'; id?: string; disabled?:boolean
 }) {
   const conflict = classes?.split(/\s+/).some((value) => ['hidden', 'flex'].includes(value))
   const iconOnly = variant === 'icon' || variant === 'icon_inverse'
   const className = ['font-medium whitespace-nowrap', !conflict && 'inline-flex items-center gap-1', !classes?.includes('rounded-full') && 'rounded-lg',
-    iconOnly ? 'inline-flex items-center justify-center w-9 h-9' : 'px-3 py-2', 'text-sm', variants[variant], classes].filter(Boolean).join(' ')
+    iconOnly ? 'inline-flex items-center justify-center w-9 h-9' : 'px-3 py-2', 'text-sm', variants[variant],
+    disabled && 'opacity-50 cursor-not-allowed', classes].filter(Boolean).join(' ')
   const body = <>{icon && <Icon name={icon} color={variant === 'primary' || variant === 'icon_inverse' ? 'white' : 'default'} />}{children}</>
   return href
     ? <a id={id} href={href} class={className} data-turbo-frame={frame} aria-label={label}>{body}</a>
-    : <button id={id} type={type} class={className} data-action={action} data-turbo-frame={frame} aria-label={label}>{body}</button>
+    : <button id={id} type={type} class={className} data-action={action} data-turbo-frame={frame} aria-label={label} disabled={disabled}>{body}</button>
 }
 
-export function TurboFrame({ id, source, loading, children, classes }: {
-  id: string; source?: string; loading?: 'lazy' | 'eager'; children?: Child; classes?: string
+export function TurboFrame({ id, source, loading, refresh, children, classes }: {
+  id: string; source?: string; loading?: 'lazy' | 'eager'; refresh?:'morph'; children?: Child; classes?: string
 }) {
-  return <turbo-frame id={id} src={source} loading={loading} class={classes}>{children}</turbo-frame>
+  return <turbo-frame id={id} src={source} loading={loading} refresh={refresh} class={classes}>{children}</turbo-frame>
 }
 
 export function Dialog({ title, children, variant = 'modal', subtitle, header, frame, backHref, reloadOnClose = false }: {

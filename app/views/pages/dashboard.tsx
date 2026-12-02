@@ -1,15 +1,15 @@
 import type { AccountBalance, ChartPoint, Dashboard } from '../../services/finance_compute'
 import { Buttonish, FilledIcon, Icon, TurboFrame } from '../../components/DS/buttonish'
 import { accountables } from '../../models/account/accountable'
-import type { SankeyData } from '../../models/income_statement/cashflow_sankey'
+import type { CashflowGraph } from '../../models/income_statement/cashflow_sankey'
 import { periods, shiftDate, type PeriodKey } from '../../models/period'
 import { moneyTrend } from '../../models/trend'
 import { formatMoney, Money } from '../../../lib/money'
-import { AccountLogo } from '../accounts/_account_sidebar_tabs'
-import { displayLongDate } from '../layouts/application'
+import { AccountLogo } from '../accounts/_logo'
+import { displayLongDate } from '../../helpers/languages_helper'
 import { TrendChange } from '../shared/_trend_change'
 
-export function chartSeries(points: ChartPoint[], currency = 'VND', favorableDirection: 'up' | 'down' = 'up') {
+export function chartSeries(points: ChartPoint[], currency = 'VND', favorableDirection: 'up' | 'down' = 'up', locale?:string) {
   function money(amount: string) { return { amount, currency, formatted: formatMoney(amount, currency) } }
   return {
     start_date: points[0]?.date,
@@ -17,7 +17,7 @@ export function chartSeries(points: ChartPoint[], currency = 'VND', favorableDir
     interval: points.length > 1 && shiftDate(points[0].date, 7) === points[1].date ? '1 week' : '1 day',
     trend: moneyTrend(points.at(-1)?.value ?? '0', points[0]?.value ?? '0', currency, favorableDirection),
     values: points.map((point) => ({
-      date: point.date, date_formatted: displayLongDate(point.date),
+      date: point.date, date_formatted: displayLongDate(point.date,locale),
       value: money(point.value), trend: moneyTrend(point.value, point.previous, currency, favorableDirection),
     })),
   }
@@ -32,13 +32,13 @@ function SelectPeriod({ period, name }: { period: PeriodKey; name: 'period' | 'c
   </form>
 }
 
-function NetWorthChart({ report, period }: { report: Dashboard; period: PeriodKey }) {
-  const series = chartSeries(report.trends, report.currency)
+function NetWorthChart({report,period,locale,syncing}:{report:Dashboard;period:PeriodKey;locale?:string;syncing:boolean}) {
+  const series = chartSeries(report.trends, report.currency, 'up', locale)
   return <div id="net-worth-chart">
     <div class="flex justify-between gap-4 px-4">
       <div class="space-y-2"><div class="space-y-2">
         <div class="flex items-center gap-2"><p class="text-sm text-secondary font-medium">Net Worth</p></div>
-        <p class="text-primary -space-x-0.5 text-3xl font-medium">{series.trend.current.formatted}</p>
+        <p class={`text-primary -space-x-0.5 text-3xl font-medium${syncing?' animate-pulse':''}`}>{series.trend.current.formatted}</p>
         <TrendChange trend={series.trend} comparison={periods[period][1]} />
       </div></div>
       <SelectPeriod name="period" period={period} />
@@ -90,7 +90,7 @@ function BalanceSheet({ accounts, currency }: { accounts: AccountBalance[]; curr
                   </div>
                 </summary>
                 <div>{type.list.map((account, i) => <><div class="pl-12 pr-4 py-3 flex items-center justify-between text-sm font-medium">
-                  <div class="flex items-center gap-3"><AccountLogo name={account.name} color={type.color} /><a href={'/accounts/' + account.id}>{account.name}</a></div>
+                  <div class="flex items-center gap-3"><AccountLogo name={account.name} color={type.color} size="sm" /><a href={'/accounts/' + account.id}>{account.name}</a></div>
                   <div class="ml-auto flex items-center text-right gap-6">
                     <div class="w-28 shrink-0 flex items-center justify-end gap-2"><GroupWeight weight={weight(account.converted ?? '0')} color={type.color} /></div>
                     <div class="w-40 shrink-0"><p>{formatMoney(account.balance, account.currency)}</p></div>
@@ -107,13 +107,14 @@ function BalanceSheet({ accounts, currency }: { accounts: AccountBalance[]; curr
   </div>
 }
 
-export function CashflowSankey({ period, data }: { period: PeriodKey; data: SankeyData }) {
+export function CashflowSankey({period,graph:{data,currency}}:{period:PeriodKey;graph:CashflowGraph}) {
+  const formatted = Object.fromEntries(data.nodes.map(({value})=>[String(value),formatMoney(String(value),currency)]))
   return <TurboFrame id="cashflow_sankey_section"><section class="bg-container py-4 rounded-xl shadow-border-xs">
     <div id="cashflow-sankey-chart">
       <div class="flex justify-between items-center gap-4 px-4 mb-4"><h2 class="text-lg font-medium inline-flex items-center gap-1.5">Cashflow</h2>
         <SelectPeriod name="cashflow_period" period={period} /></div>
       {data.links.length ? <div class="w-full h-96"><div data-controller="sankey-chart" data-sankey-chart-data-value={JSON.stringify(data)}
-        data-sankey-chart-currency-symbol-value={data.currency_symbol} class="w-full h-full" /></div> :
+        data-sankey-chart-currency-symbol-value={data.currency_symbol} data-sankey-chart-formatted-value={JSON.stringify(formatted)} class="w-full h-full" /></div> :
         <div class="h-[300px] lg:h-[340px] bg-container py-4 flex flex-col items-center justify-center">
           <div class="space-y-3 text-center flex flex-col items-center"><FilledIcon icon="activity" />
             <p class="text-sm font-medium text-primary">No cash flow data for this time period</p>
@@ -124,8 +125,9 @@ export function CashflowSankey({ period, data }: { period: PeriodKey; data: Sank
   </section></TurboFrame>
 }
 
-export function DashboardView({ report, firstName, period, cashflowPeriod, cashflow, hasAccounts }: {
-  report: Dashboard; firstName: string; period: PeriodKey; cashflowPeriod: PeriodKey; cashflow: SankeyData; hasAccounts: boolean
+export function DashboardView({report,firstName,period,cashflowPeriod,cashflow,hasAccounts,locale,syncing}:{
+  report:Dashboard;firstName:string;period:PeriodKey;cashflowPeriod:PeriodKey;cashflow:CashflowGraph
+  hasAccounts:boolean;locale?:string;syncing:boolean
 }) {
   return <>
     <div class="space-y-1 mb-6 flex gap-4 justify-between items-center lg:items-start">
@@ -136,9 +138,11 @@ export function DashboardView({ report, firstName, period, cashflowPeriod, cashf
     </div>
     <div class="w-full space-y-6 pb-24">
       {hasAccounts ? <>
-        <section class="bg-container py-4 rounded-xl shadow-border-xs"><NetWorthChart report={report} period={period} /></section>
+        <section class="bg-container py-4 rounded-xl shadow-border-xs">
+          <NetWorthChart report={report} period={period} locale={locale} syncing={syncing} />
+        </section>
         <section><BalanceSheet accounts={report.accounts} currency={report.currency} /></section>
-        <CashflowSankey period={cashflowPeriod} data={cashflow} />
+        <CashflowSankey period={cashflowPeriod} graph={cashflow} />
       </> : <section><div class="h-[300px] lg:h-[340px] bg-container shadow-border-xs rounded-xl py-4 flex flex-col items-center justify-center">
         <div class="space-y-3 text-center flex flex-col items-center"><FilledIcon icon="layers" />
           <p class="text-sm font-medium text-primary">No accounts yet</p>

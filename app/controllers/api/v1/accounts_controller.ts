@@ -3,12 +3,12 @@ import { formatMoney } from '../../../../lib/money'
 import { first, pagination, rows } from '../../../models/application_record'
 import type { Account } from '../../../models/ledger'
 import type { Environment } from '../../../../config/worker_types'
-import { apiPageParams } from './request_params'
+import { apiPageParams, apiScalarQuery } from './request_params'
 
 export const accountsApi = new Hono<Environment>()
 
 accountsApi.get('/api/v1/accounts',async(c)=>{
-  const {page:requestedPage,perPage} = apiPageParams(c.req.query())
+  const {page:requestedPage,perPage} = apiPageParams(apiScalarQuery(c.req.queries()))
   const db = c.env.DB
   const family = c.get('apiFamilyId')
   const source = "FROM visible_accounts WHERE family_id=? AND status IN ('active','draft')"

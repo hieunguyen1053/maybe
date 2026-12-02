@@ -32,3 +32,7 @@
 .chart-grid { stroke: #e7e9ef; stroke-dasharray: 4 4; }
 
 details[open] + .group-ruler { display: none; }
+
+.theme-preview-light { background-image: url("../images/light-mode-preview.png"); }
+.theme-preview-dark { background-image: url("../images/dark-mode-preview.png"); }
+.theme-preview-system { background-image: url("../images/system-mode-preview.png"); }

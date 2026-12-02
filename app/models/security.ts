@@ -1,8 +1,18 @@
 import { currency, decimal } from '../../lib/money'
-import { date, first, sql } from './application_record'
+import { date, first, rows, sql } from './application_record'
 import type { Security } from './ledger'
 
 export type SecurityPrice = { price: string; currency: string }
+
+export function searchLocalSecurities(db:D1Database,query:string) {
+  const text = query.trim().slice(0,80)
+  if (!text) return rows<Security>(db,`SELECT * FROM securities ORDER BY ticker COLLATE NOCASE,exchange,id LIMIT 30`)
+  const escaped = text.replace(/[\\%_]/g,(character)=>'\\'+character)
+  const match = `%${escaped}%`
+  return rows<Security>(db,`SELECT * FROM securities WHERE ticker LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\' OR exchange LIKE ? ESCAPE '\\'
+    ORDER BY CASE WHEN ticker=? COLLATE NOCASE THEN 0 WHEN ticker LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END,
+    ticker COLLATE NOCASE,exchange,id LIMIT 30`,match,match,match,text,escaped+'%')
+}
 
 export function priceStatement(db:D1Database,security:Pick<Security,'id'|'currency'>,data:Record<string,unknown>) {
   const price = decimal(data.price,'Price')

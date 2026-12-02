@@ -3,9 +3,9 @@ import type { Entry } from '../../models/ledger'
 import { BalanceForm, type ValuationDraft } from './_balance_form'
 import { ValuationHeader } from './_header'
 
-export function ValuationDrawer({ entry, draft, today, error }: { entry: Entry; draft: ValuationDraft; today: string; error?: string }) {
+export function ValuationDrawer({ entry, draft, today, error, locale }: { entry: Entry; draft: ValuationDraft; today: string; error?: string; locale?:string }) {
   const path = `/valuations/${entry.id}`
-  return <Dialog title={entry.name} header={<ValuationHeader entry={entry} />} variant="drawer">
+  return <Dialog title={entry.name} header={<ValuationHeader entry={entry} locale={locale} />} variant="drawer">
     <div class="space-y-4">
       <details class="rounded-xl border border-secondary bg-container p-4" open><summary class="cursor-pointer text-sm font-medium">Overview</summary>
         <div class="mt-4"><BalanceForm accountId={entry.account_id} currency={entry.currency} entryId={entry.id} draft={draft} today={today} error={error} /></div>

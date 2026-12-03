@@ -1,6 +1,6 @@
 import { formatMoney, Money } from '../../../../lib/money'
 import { TurboFrame } from '../../DS/buttonish'
-import { entryUrl, TransferMatchActions, type TransactionListItem } from '../../../views/transactions/_table'
+import { EntryAvatar, entryUrl, OneTimeMarker, TransferMatchActions, type TransactionListItem } from '../../../views/transactions/_table'
 import { ValuationRow } from '../../../views/valuations/_valuation'
 import { TransactionCategory } from '../../../views/transactions/_transaction_category'
 import { isTransferTransaction } from '../../../models/transaction'
@@ -14,19 +14,22 @@ export function ActivityEntry({ entry }: { entry: TransactionListItem }) {
   const color = entry.category_color ?? (trade ? '#e99537' : 'var(--color-gray)')
   const category = entry.category_name ?? (trade ? 'Trade' : entry.transfer_id ? 'Transfer' : 'Uncategorized')
   const accountLabel = entry.transaction_kind === 'loan_payment' ? `Loan Payment • ${entry.account_name}`
-    : isTransferTransaction(entry) ? `Transfer • ${entry.account_name}` : entry.account_name
+    : isTransferTransaction(entry) ? `Transfer • ${entry.account_name}` : undefined
 
   return <TurboFrame id={`entry_${entry.id}`}><TurboFrame id={`${kind}_${recordId}`}>
     <div class={`grid grid-cols-12 items-center gap-2 p-4 text-sm font-medium ${entry.excluded ? 'opacity-50' : 'text-primary'}`}>
       <div class="col-span-8 flex min-w-0 items-center gap-3 sm:gap-4">
         <input type="checkbox" class="checkbox checkbox--light" aria-label={`Select ${entry.name}`} value={entry.id}
           disabled={Boolean(entry.transfer_id)} data-id={entry.id} data-bulk-select-target="row" data-action="bulk-select#toggleRowSelection" />
-        <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-container-inset">
-          {Array.from(entry.name)[0]?.toUpperCase()}
-        </span>
+        <EntryAvatar entry={entry} />
         <div class="min-w-0">
-          <a class="block truncate hover:underline" href={entryUrl(entry)} data-turbo-frame="drawer" data-turbo-prefetch="false">{entry.name}</a>
-          {kind === 'transaction' && <p class="hidden truncate text-xs font-normal text-secondary lg:block">{accountLabel}</p>}
+          <div class="flex min-w-0 items-center gap-1">
+            <a class="block truncate hover:underline" href={entryUrl(entry)} data-turbo-frame="drawer" data-turbo-prefetch="false">{entry.name}</a>
+            {kind==='transaction'&&<OneTimeMarker entry={entry} />}
+          </div>
+          {kind === 'transaction' && <p class="hidden truncate text-xs font-normal text-secondary lg:block">
+            {accountLabel ?? <a href={`/accounts/${entry.account_id}?tab=transactions`} data-turbo-frame="_top" class="hover:underline">{entry.account_name}</a>}
+          </p>}
           <TransferMatchActions entry={entry} />
         </div>
       </div>

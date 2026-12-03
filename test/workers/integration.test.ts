@@ -66,6 +66,20 @@ describe('iFinance in the Workers runtime', () => {
     expect(await response.text()).toBe(railsServiceWorker)
   })
 
+  test('keeps public registration, invitations, email confirmation and in-app chat out of the Worker routes',async()=>{
+    const excluded:[string,string][]=[
+      ['GET','/registration/new'],['POST','/registration'],
+      ['GET','/invitations/new'],['GET','/invite_codes'],['GET','/email_confirmation/new'],
+      ['GET','/chats'],['POST','/chats'],['POST','/api/v1/auth/signup'],['GET','/api/v1/chats'],['POST','/api/v1/chats'],
+    ]
+    for(const [method,path] of excluded) {
+      const response=await app.fetch(host+path,{method,redirect:'manual',headers:{Origin:host,Cookie:owner}})
+      expect(response.status,`${method} ${path}`).toBe(404)
+    }
+    const signIn=await web('/sessions/new')
+    expect(await signIn.text()).not.toMatch(/href=["'][^"']*(?:registration|signup|invite)/i)
+  })
+
   test('sends committed ledger revisions to authenticated tabs and disconnects revoked sessions', async () => {
     const db = env.DB
     const secondSession = await cookie('owner@test.local','test-password')
@@ -250,6 +264,24 @@ describe('iFinance in the Workers runtime', () => {
     }
   })
 
+  test('uses the Rails presence validation message for a blank transaction name',async()=>{
+    const account=await saveAccount(env.DB,{name:'Blank transaction name',type:'depository',currency:'VND'})
+    try {
+      const response=await form('/transactions',{'entry[account_id]':account,'entry[name]':'   ',
+        'entry[date]':today(),'entry[amount]':'1200','entry[currency]':'VND','entry[nature]':'outflow'},owner)
+      expect(response.status).toBe(422)
+      expect(await response.text()).toContain("Name can't be blank")
+
+      const missingDate=await form('/transactions',{'entry[account_id]':account,'entry[name]':'Missing date',
+        'entry[amount]':'1200','entry[currency]':'VND','entry[nature]':'outflow'},owner)
+      expect(missingDate.status).toBe(422)
+      expect(await missingDate.text()).toContain("Date can't be blank")
+    } finally {
+      await sql(env.DB,'DELETE FROM accounts WHERE id=?',account).run()
+      await touchLedger(env.DB)
+    }
+  })
+
   test('changes a transaction account in place and refreshes both balances and Activity', async () => {
     const db = env.DB
     const compute = env.COMPUTE.getByName('report')
@@ -372,13 +404,17 @@ describe('iFinance in the Workers runtime', () => {
     const foreign = await saveAccount(db, { name:'Other activity account', type:'depository', currency:'VND' })
     await saveSecurity(db, { name:'Activity test security', ticker:'ACTPAGE', currency:'VND' })
     const security = (await first<{ id: string }>(db, "SELECT id FROM securities WHERE ticker='ACTPAGE'"))!.id
+    const merchant=await saveLabel(db,'merchants',{name:'Activity logo merchant'})
+    const merchantLogo='https://example.com/activity-merchant.png'
+    await sql(db,'UPDATE merchants SET logo_url=? WHERE id=?',merchantLogo,merchant).run()
     const frame = `entries_account_${account}`
     const path = `/accounts/${account}`
     const text = 'Activity 100%_'
     const params = new URLSearchParams({ 'q[search]':text, period:'last_7_days', chart_view:'cash_balance', tab:'activity', per_page:'2' })
 
     try {
-      const deposit = await saveTransaction(db, { account_id:account, name:`${text} deposit`, currency:'VND', amount:'-50', date:day })
+      const deposit = await saveTransaction(db, { account_id:account, name:`${text} deposit`, currency:'VND', amount:'-50', date:day,
+        merchant_id:merchant,transaction_kind:'one_time' })
       await saveValuation(db, { account_id:account, name:`${text} balance`, amount:'300', date:day })
       await saveTrade(db, { account_id:account, name:`${text} purchase`, security_id:security, currency:'VND', price:'25', quantity:'2', side:'buy', date:shiftDate(day,-1) })
       await saveTransaction(db, { account_id:foreign, name:`${text} unrelated account`, currency:'VND', amount:'10', date:day })
@@ -391,13 +427,25 @@ describe('iFinance in the Workers runtime', () => {
       const markup = await firstPage.text()
       expect(markup).toContain(`<turbo-frame id="${frame}">`)
       expect(markup).toMatch(/id="entries-search"[^>]*data-turbo-action="replace"/)
+      expect(markup).toContain('Delete Entry?')
       expect(markup).toContain('aria-label="Rows per page"')
       expect(markup).toContain(`href="/valuations/${valuation}" data-turbo-frame="drawer"`)
       expect(markup).toContain(`href="/transactions/${deposit}" data-turbo-frame="drawer"`)
+      expect(markup).toContain(`src="${merchantLogo}"`)
+      expect(markup).toContain('One-time income (excluded from averages)')
+      expect(markup).toContain(`href="/accounts/${account}?tab=transactions"`)
       expect(markup.indexOf(`id="entry_${valuation}"`)).toBeLessThan(markup.indexOf(`id="entry_${deposit}"`))
       expect(markup).not.toContain('unrelated account')
       expect(markup).not.toContain('Activity 100XA decoy')
       expect(markup).not.toContain(`id="entry_${trade}"`)
+
+      const transactionsPage=await web(`/transactions?q[search]=${encodeURIComponent(`${text} deposit`)}`,owner)
+      expect(transactionsPage.status).toBe(200)
+      const transactionMarkup=await transactionsPage.text()
+      expect(transactionMarkup).toContain(`src="${merchantLogo}"`)
+      expect(transactionMarkup).toContain('One-time income (excluded from averages)')
+      expect(transactionMarkup).toContain(`href="/accounts/${account}?tab=transactions"`)
+      expect(transactionMarkup).toContain('data-turbo-confirm="true"')
 
       const next = markup.match(/href="([^"]+)" aria-label="Next"/)?.[1]
       expect(next).toBeDefined()
@@ -430,6 +478,7 @@ describe('iFinance in the Workers runtime', () => {
     } finally {
       await db.batch([
         sql(db, 'DELETE FROM accounts WHERE id IN (?,?)', account, foreign),
+        sql(db, 'DELETE FROM merchants WHERE id=?',merchant),
         sql(db, 'DELETE FROM securities WHERE id=?', security), touchLedger(db),
       ])
     }
@@ -4636,6 +4685,13 @@ describe('iFinance in the Workers runtime', () => {
       await runRule(background,rule)
       const job = (await first<{id:string}>(db,"SELECT id FROM jobs WHERE kind='rule' AND ref=?",rule))!.id
       await changeName('Name at start')
+      for(let step=0;step<100;step++) {
+        await processJob(background,job)
+        const queuedJob=await first<{cursor:string;payload:string}>(db,'SELECT cursor,payload FROM jobs WHERE id=?',job)
+        const execution=JSON.parse(queuedJob!.payload) as {actionScopeReady?:boolean}
+        if(execution.actionScopeReady===true&&queuedJob!.cursor==='') break
+      }
+      expect(await count('category_id',category)).toBe(0)
       await processJob(background,job)
       expect(await count('category_id',category)).toBe(20)
       expect(await count('name',candidate)).toBe(26)

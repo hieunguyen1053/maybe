@@ -867,6 +867,7 @@ export async function processJob(env: Bindings, id: string) {
       return
     }
     const patch = [sql(db,"UPDATE jobs SET state='failed',lease=0,error=? WHERE id=?"+ownership,message,job.id,...lease)]
+    if (job.kind === 'rule') patch.push(sql(db,'DELETE FROM rule_action_scope WHERE job_id=?',job.id))
     if (job.kind === 'account_delete') {
       let previousStatus='active'
       try { previousStatus=String((JSON.parse(job.payload ?? '{}') as {previous_status?:string}).previous_status ?? 'active') } catch {}

@@ -73,6 +73,51 @@ test('does not record rule enrichments or bump the ledger for identical values',
   }
 })
 
+test('a rule action snapshots its matching entries before applying across pages',async()=>{
+  const db=env.DB
+  const account=await saveAccount(db,{name:'Rule action snapshot account',type:'depository',currency:'VND'})
+  const category=await saveLabel(db,'categories',{name:'Rule action snapshot category',classification:'expense'})
+  const day=await familyToday(db)
+  const originalIds=Array.from({length:21},(_,index)=>'!rule-action-snapshot-'+String(index).padStart(2,'0'))
+  const changedConditionId='yy-rule-action-snapshot-condition-changed'
+  const lateId='zz-rule-action-snapshot-late'
+  await db.batch([...originalIds.map((id)=>insertEntry(db,id,{accountId:account,name:'Batch snapshot candidate',date:day,amount:'25',currency:'VND'})),
+    insertEntry(db,changedConditionId,{accountId:account,name:'Not a candidate yet',date:day,amount:'25',currency:'VND'})])
+  const rule=await saveRule(db,{name:'Rule action snapshot',active:'1',effective_date:day,
+    condition_0_0_field:'name',condition_0_0_operator:'=',condition_0_0_value:'Batch snapshot candidate',
+    action_kind_0:'category',action_value_0_category:category})
+  const background={...env,JOBS:{send:async()=>{}} as unknown as Bindings['JOBS']}
+  try {
+    await runRule(background,rule)
+    const job=(await first<{id:string}>(db,"SELECT id FROM jobs WHERE kind='rule' AND ref=?",rule))!.id
+    await processJob(background,job)
+    await processJob(background,job)
+    expect(await first(db,'SELECT COUNT(*) AS count FROM entries WHERE id IN (SELECT value FROM json_each(?)) AND category_id=?',
+      JSON.stringify(originalIds),category)).toEqual({count:0})
+
+    await sql(db,"UPDATE entries SET name='Batch snapshot candidate' WHERE id=?",changedConditionId).run()
+    await processJob(background,job)
+    expect(await first(db,'SELECT COUNT(*) AS count FROM entries WHERE id IN (SELECT value FROM json_each(?)) AND category_id=?',
+      JSON.stringify(originalIds.slice(0,20)),category)).toEqual({count:20})
+
+    await insertEntry(db,lateId,{accountId:account,name:'Batch snapshot candidate',date:day,amount:'25',currency:'VND'}).run()
+    await sql(db,"UPDATE entries SET created_at='2000-01-01T00:00:00.000Z' WHERE id=?",lateId).run()
+    for(let step=0;step<10;step++) {
+      if((await first<{state:string}>(db,'SELECT state FROM jobs WHERE id=?',job))?.state==='complete') break
+      await processJob(background,job)
+    }
+    expect(await first(db,'SELECT state FROM jobs WHERE id=?',job)).toEqual({state:'complete'})
+    expect(await first(db,'SELECT COUNT(*) AS count FROM entries WHERE id IN (SELECT value FROM json_each(?)) AND category_id=?',
+      JSON.stringify(originalIds),category)).toEqual({count:21})
+    expect(await first(db,'SELECT category_id FROM entries WHERE id=?',lateId)).toEqual({category_id:null})
+    expect(await first(db,'SELECT category_id FROM entries WHERE id=?',changedConditionId)).toEqual({category_id:null})
+    expect(await first(db,'SELECT COUNT(*) AS count FROM rule_action_scope WHERE job_id=?',job)).toEqual({count:0})
+  } finally {
+    await db.batch([sql(db,"DELETE FROM jobs WHERE ref=? AND kind='rule'",rule),sql(db,'DELETE FROM rules WHERE id=?',rule),
+      sql(db,'DELETE FROM accounts WHERE id=?',account),sql(db,'DELETE FROM categories WHERE id=?',category)])
+  }
+})
+
 test('previews and applies rules using exact Rails thresholds and preserves manual locks',async()=>{
   const db = env.DB
   const account = await saveAccount(db,{name:'Rule amount fixture',type:'depository',currency:'VND'})

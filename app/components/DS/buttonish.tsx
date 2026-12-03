@@ -1,6 +1,6 @@
 import { raw } from 'hono/html'
 import type { Child } from 'hono/jsx'
-import { Activity, ArrowRightLeft, Bitcoin, CarFront, ChartLine, CircleMinus, CirclePlus, House, Landmark, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Box, Calendar, ChartPie, ChevronDown, ChevronLeft, ChevronRight, CreditCard, Trash2,
+import { Activity, Asterisk, ArrowRightLeft, Bitcoin, CarFront, ChartLine, CircleMinus, CirclePlus, House, Landmark, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Box, Calendar, ChartPie, ChevronDown, ChevronLeft, ChevronRight, CreditCard, Trash2,
   Ambulance, Apple, Award, Baby, Battery, BedSingle, Beer, Bluetooth, Book, Briefcase, Building, Bus, Camera, CircleDollarSign, CookingPot, Cookie, CornerDownRight,
   Download, Dices, Dog, Drama, Drill, Drum, Dumbbell, Ellipsis, Gamepad2, GitBranch, GraduationCap, HandCoins, HandHelping, HardDriveUpload, Heart, IceCreamCone,
   Hash, Info, Layers, Lightbulb, ListFilter, LogOut, Map, Megaphone, MessageCircleQuestion, MessageSquareMore, Minus, Palette, PanelLeft, Phone, PiggyBank, Pill, Pizza, Plane, Plus, Printer, Puzzle, Ribbon,
@@ -9,7 +9,7 @@ import { Banknote, Bolt, ChartArea, Check, CircleAlert, CircleCheck, CircleDashe
   Link2, PencilLine, Settings2, ShieldCheck, ShieldPlus, Sparkles, Tag, Ticket, Trees, Users } from 'lucide-static'
 
 const icons = {
-  'arrow-right-left': ArrowRightLeft, 'minus-circle': CircleMinus, 'plus-circle': CirclePlus, bitcoin: Bitcoin, 'car-front': CarFront,
+  asterisk:Asterisk, 'arrow-right-left': ArrowRightLeft, 'minus-circle': CircleMinus, 'plus-circle': CirclePlus, bitcoin: Bitcoin, 'car-front': CarFront,
   'chart-line': ChartLine, house: House, landmark: Landmark, 'hand-coins': HandCoins, activity: Activity, 'arrow-down': ArrowDown, 'arrow-left': ArrowLeft, 'arrow-right': ArrowRight, 'arrow-up': ArrowUp, 'arrow-up-down': ArrowUpDown, box: Box,
   calendar: Calendar, 'pie-chart': ChartPie, 'chevron-down': ChevronDown, 'chevron-left': ChevronLeft, 'chevron-right': ChevronRight, pencil: Pencil,
   'pencil-line': PencilLine, 'folder-pen': FolderPen, sparkles: Sparkles,

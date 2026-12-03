@@ -51,7 +51,7 @@ export type Entry = {
 }
 type Detail = Entry & {
   account_name: string; account_type: AccountType; account_classification:Account['classification']; category_name: string | null; category_classification: string | null
-  category_color: string | null; category_icon: string | null; merchant_name: string | null; tags_json: string
+  category_color: string | null; category_icon: string | null; merchant_name: string | null; merchant_logo_url:string|null; tags_json: string
   other_id: string | null; other_name: string | null; other_type: string | null; other_currency: string | null; other_amount:string|null
   inflow_entry_id: string | null
   ticker: string | null
@@ -445,7 +445,7 @@ const entryLabelJoins = `LEFT JOIN categories c ON c.id=e.category_id AND c.fami
 
 const detailSql = `SELECT e.*, a.name AS account_name, a.type AS account_type, a.classification AS account_classification,
   c.name AS category_name, c.classification AS category_classification, c.color AS category_color, c.icon AS category_icon,
-  m.name AS merchant_name, s.ticker, t.status AS transfer_status, t.source AS transfer_source,
+  m.name AS merchant_name, m.logo_url AS merchant_logo_url, s.ticker, t.status AS transfer_status, t.source AS transfer_source,
   COALESCE(t.inflow_entry_id,CASE WHEN e.id=t.id||':in' THEN e.id WHEN o.id=t.id||':in' THEN o.id END) AS inflow_entry_id,
   oa.id AS other_id, oa.name AS other_name, oa.type AS other_type, o.currency AS other_currency, o.amount AS other_amount,
   (SELECT json_group_array(json_object('id',t.id,'name',t.name,'color',t.color))

@@ -12,6 +12,7 @@ import { createFamilyExport, downloadFamilyExport } from '../../app/models/famil
 import { rateStatement, saveAccount, saveSecurity, saveTrade, saveTransaction } from '../../app/models/ledger'
 import { shiftDate } from '../../app/models/period'
 import { priceStatement } from '../../app/models/security'
+import { Money } from '../../lib/money'
 
 const env = workerEnv as unknown as Bindings & {TEST_MIGRATIONS:Parameters<typeof applyD1Migrations>[1]}
 const app = (workerExports as unknown as {default:Fetcher}).default
@@ -129,5 +130,38 @@ test('matches the Rails latest closing balances and limits chart history to the 
     expect(net.monthly_history.values.at(-1)).toBe('2.402.500 ₫')
   } finally {
     await client.close()
+  }
+})
+
+test('gap-fills family chart dates and carries asset and liability balances forward like Rails',async()=>{
+  const db=env.DB
+  await applyD1Migrations(db,env.TEST_MIGRATIONS)
+  const day=await familyToday(db)
+  const opening=shiftDate(day,-3)
+  const compute=env.COMPUTE.getByName('report')
+  const before=await compute.dashboard('last_7_days','last_30_days')
+  const asset=await saveAccount(db,{name:'Chart gap-fill asset',type:'depository',currency:'VND',opening_date:opening,opening_balance:'500'})
+  const liability=await saveAccount(db,{name:'Chart gap-fill liability',type:'credit_card',currency:'VND',opening_date:opening,opening_balance:'200'})
+  try {
+    await saveTransaction(db,{account_id:asset,name:'Chart gap-fill deposit',date:shiftDate(day,-1),amount:'-500',currency:'VND'})
+    await saveTransaction(db,{account_id:liability,name:'Chart gap-fill payment',date:day,amount:'-100',currency:'VND'})
+    const after=await compute.dashboard('last_7_days','last_30_days')
+    const expected=new Map([
+      [opening,{current:'300',previous:'300'}],
+      [shiftDate(day,-2),{current:'300',previous:'300'}],
+      [shiftDate(day,-1),{current:'800',previous:'300'}],
+      [day,{current:'900',previous:'300'}],
+    ])
+    for(const [date,change] of expected) {
+      const old=before.trends.find((point)=>point.date===date)!
+      const current=after.trends.find((point)=>point.date===date)!
+      expect(current.value).toBe(new Money(old.value).plus(change.current).toFixed())
+      expect(current.previous).toBe(new Money(old.previous).plus(change.previous).toFixed())
+    }
+    const beforeOpening=after.trends.find((point)=>point.date===shiftDate(opening,-1))!
+    const originalBeforeOpening=before.trends.find((point)=>point.date===beforeOpening.date)!
+    expect(beforeOpening).toEqual(originalBeforeOpening)
+  } finally {
+    await db.batch([sql(db,'DELETE FROM accounts WHERE id IN (?,?)',asset,liability),touchLedger(db)])
   }
 })

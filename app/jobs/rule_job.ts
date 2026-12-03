@@ -1,12 +1,12 @@
 import type { Bindings } from '../../config/worker_types'
-import { InputError, rows, sql } from '../models/application_record'
+import { first, InputError, rows, sql } from '../models/application_record'
 import { recordEnrichments } from '../models/data_enrichment'
 import { ownsJob } from '../models/family/transaction_enrichment'
 import type { Entry } from '../models/ledger'
 import { actionsFor, familyRules, findRule, matchesRule, ruleTransactions, type Rule, type RuleAction } from '../models/rule'
 
 type RuleQueueJob = {id:string;ref:string;payload:string|null;cursor:string;lease:number}
-type Execution = {version:1;rule:Rule;actionIndex:number;enrichmentIds?:string[]}
+type Execution = {version:1;rule:Rule;actionIndex:number;actionMaxRowid?:number;actionScopeReady?:boolean;actionStartedAt?:string;enrichmentIds?:string[]}
 const batchSize = 20
 const aiKind = { ai_category:'auto_categorize', ai_merchant:'auto_detect_merchants' } as const
 
@@ -15,10 +15,22 @@ function progress(db:D1Database,job:RuleQueueJob,done:boolean,cursor:string,payl
     WHERE id=? AND state='running' AND lease=?`,done?'complete':'pending',cursor,payload,job.id,job.lease)
 }
 
-function page(db:D1Database,rule:Rule,cursor:string) {
-  return rows<Entry>(db,`SELECT e.* FROM ledger e JOIN visible_accounts a ON a.id=e.account_id
-    WHERE ${ruleTransactions} AND (? IS NULL OR e.date>=?) AND e.id>? ORDER BY e.id LIMIT ?`,
-    rule.effective_date,rule.effective_date,cursor,batchSize)
+function page(db:D1Database,rule:Rule,cursor:string,maxRowid?:number,startedAt?:string) {
+  return rows<Entry>(db,`SELECT e.* FROM entries e JOIN ledger l ON l.id=e.id JOIN visible_accounts a ON a.id=e.account_id
+    WHERE ${ruleTransactions} AND (? IS NULL OR e.date>=?) AND e.id>?
+      AND (? IS NULL OR e.rowid<=?) AND (? IS NULL OR e.created_at<=?) ORDER BY e.id LIMIT ?`,
+    rule.effective_date,rule.effective_date,cursor,maxRowid??null,maxRowid??null,startedAt??null,startedAt??null,batchSize)
+}
+
+function scopedPage(db:D1Database,job:RuleQueueJob,actionIndex:number) {
+  return rows<Entry>(db,`SELECT e.* FROM rule_action_scope s JOIN entries e ON e.id=s.entry_id
+    WHERE s.job_id=? AND s.action_index=? AND s.entry_id>? ORDER BY s.entry_id LIMIT ?`,job.id,actionIndex,job.cursor,batchSize)
+}
+
+function scopeInsert(db:D1Database,job:RuleQueueJob,actionIndex:number,entryId:string) {
+  return sql(db,`INSERT INTO rule_action_scope(job_id,action_index,entry_id)
+    SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM jobs WHERE id=? AND state='running' AND lease=?)
+    ON CONFLICT(job_id,action_index,entry_id) DO NOTHING`,job.id,actionIndex,entryId,job.id,job.lease)
 }
 
 function enrichmentIds(env:Bindings,kind:keyof typeof aiKind,entries:Entry[]) {
@@ -103,30 +115,50 @@ export async function ruleStep(env:Bindings,job:RuleQueueJob) {
   const db = env.DB
   const current = await findRule(db,job.ref)
   if (!current) {
-    await progress(db,job,true,job.cursor,job.payload).run()
+    await db.batch([sql(db,`DELETE FROM rule_action_scope WHERE job_id=? AND ${ownsJob}`,job.id,job.id,job.lease),
+      progress(db,job,true,job.cursor,job.payload)])
     return []
   }
   const payload = JSON.parse(job.payload??'{}') as Partial<Execution> & Partial<Rule>
   if (payload.version!==1 && job.cursor) return legacyPage(env,job,payload.rule??(payload.action?payload as Rule:current))
 
-  const execution:Execution = payload.version===1 && payload.rule && payload.actionIndex!==undefined
-    ? {version:1,rule:payload.rule,actionIndex:payload.actionIndex,enrichmentIds:payload.enrichmentIds}
+  let execution:Execution = payload.version===1 && payload.rule && payload.actionIndex!==undefined
+    ? {version:1,rule:payload.rule,actionIndex:payload.actionIndex,actionMaxRowid:payload.actionMaxRowid,
+      actionScopeReady:payload.actionScopeReady,actionStartedAt:payload.actionStartedAt,enrichmentIds:payload.enrichmentIds}
     : {version:1,rule:current,actionIndex:0}
-  if (payload.version!==1) {
-    const saved = await sql(db,"UPDATE jobs SET payload=? WHERE id=? AND state='running' AND lease=?",
-      JSON.stringify(execution),job.id,job.lease).run()
-    if (!saved.meta.changes) return []
+  const startAction=execution.actionMaxRowid===undefined&&execution.actionStartedAt===undefined
+  if (payload.version!==1||startAction) {
+    const saved=await first<{payload:string}>(db,`UPDATE jobs SET payload=json_set(?, '$.actionMaxRowid',
+      (SELECT COALESCE(MAX(rowid),0) FROM entries),'$.actionScopeReady',json('false')) WHERE id=? AND state='running' AND lease=? RETURNING payload`,
+      JSON.stringify(execution),job.id,job.lease)
+    if (!saved) return []
+    execution=JSON.parse(saved.payload) as Execution
   }
   const actions = actionsFor(execution.rule)
   const action = actions[execution.actionIndex]
   if (!action) {
-    await progress(db,job,true,job.cursor,JSON.stringify(execution)).run()
+    await db.batch([sql(db,`DELETE FROM rule_action_scope WHERE job_id=? AND ${ownsJob}`,job.id,job.id,job.lease),
+      progress(db,job,true,job.cursor,JSON.stringify(execution))])
     return []
   }
-  const batch = await page(db,execution.rule,job.cursor)
-  const matched = batch.filter((entry)=>matchesRule(entry,execution.rule))
+  if(execution.actionScopeReady===false) {
+    const batch=await page(db,execution.rule,job.cursor,execution.actionMaxRowid,execution.actionStartedAt)
+    const matched=batch.filter((entry)=>matchesRule(entry,execution.rule))
+    const last=batch.at(-1)
+    const ready=batch.length<batchSize
+    const next={...execution,actionScopeReady:ready}
+    const updated=await db.batch([...matched.map(({id})=>scopeInsert(db,job,execution.actionIndex,id)),
+      progress(db,job,false,ready?'':last!.id,JSON.stringify(next))])
+    return updated.at(-1)?.meta.changes ? [job.id] : []
+  }
+  const useSnapshot=execution.actionScopeReady===true
+  const batch=useSnapshot?await scopedPage(db,job,execution.actionIndex)
+    :await page(db,execution.rule,job.cursor,execution.actionMaxRowid,execution.actionStartedAt)
+  const matched=useSnapshot?batch:batch.filter((entry)=>matchesRule(entry,execution.rule))
   const advance = batch.length<batchSize
-  const next:Execution = {...execution,actionIndex:execution.actionIndex+Number(advance),enrichmentIds:undefined}
+  const next:Execution = advance
+    ? {version:1,rule:execution.rule,actionIndex:execution.actionIndex+1,enrichmentIds:undefined}
+    : {...execution,enrichmentIds:undefined}
   const cursor = advance?'':batch[batch.length-1].id
   const done = next.actionIndex>=actions.length
   const deliveries:string[] = []
@@ -144,6 +176,8 @@ export async function ruleStep(env:Bindings,job:RuleQueueJob) {
     statements.push(...directStatements(db,job,action,matched))
     if (statements.length) statements.push(touchIfOwned(db,job))
   }
+  if(useSnapshot&&advance) statements.push(sql(db,`DELETE FROM rule_action_scope WHERE job_id=? AND action_index=? AND ${ownsJob}`,
+    job.id,execution.actionIndex,job.id,job.lease))
   const updated = await db.batch([...statements,progress(db,job,done,cursor,JSON.stringify(next))])
   if (!updated.at(-1)?.meta.changes) return []
   if (!done) deliveries.push(job.id)

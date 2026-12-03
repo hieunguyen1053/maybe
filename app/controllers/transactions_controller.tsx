@@ -5,7 +5,7 @@ import { ActivityEntry } from '../components/UI/account/activity_entry'
 import { TransactionsIndex } from '../views/transactions/index'
 import { TransactionCalendarDayPanel } from '../views/transactions/_calendar'
 import { NewTransaction } from '../views/transactions/new'
-import { familyCurrency, familyToday, familyTimeZone, first, InputError, minimumEntryDate, sql } from '../models/application_record'
+import { entryDate, familyCurrency, familyToday, familyTimeZone, first, InputError, minimumEntryDate, sql } from '../models/application_record'
 import { backPath, form, noticePath, redirect, render, type AppContext } from './application_controller'
 import { assignedMerchants, bulkTransactions, changeTransactionAccount, choices, deleteEntry, queryEntries, saveTransaction,
   transactionAccountChoices, transactionAccountEntry, transactionDetail, type Merchant, type Tag } from '../models/ledger'
@@ -50,6 +50,35 @@ function rulePromptRedirect(c:AppContext,id:string,prompt:RulePrompt) {
 
 function validateEntryType(type:string|undefined) {
   if (type!==undefined && type!=='Transaction') throw new InputError('Invalid transaction type.')
+}
+
+function validationSentence(errors:string[]) {
+  if(errors.length<2) return errors[0]??''
+  if(errors.length===2) return errors.join(' and ')
+  return `${errors.slice(0,-1).join(', ')}, and ${errors.at(-1)}`
+}
+
+async function newTransactionValidationError(c:AppContext,fields:Record<string,unknown>,error:unknown) {
+  const value=(key:string)=>{
+    const field=fields[key]
+    return Array.isArray(field)?String(field.at(-1)??''):typeof field==='string'?field:''
+  }
+  const errors:string[]=[]
+  const rawDate=value('date')
+  let dateConstraintError:string|undefined
+  if(!rawDate.trim()) errors.push("Date can't be blank")
+  else {
+    try { entryDate(rawDate,await familyTimeZone(c.env.DB)) }
+    catch(dateError) {
+      if(dateError instanceof InputError&&dateError.status===422)
+        if(dateError.message==='Enter a valid date in YYYY-MM-DD format.') errors.push("Date can't be blank")
+        else dateConstraintError=dateError.message
+    }
+  }
+  if(!value('name').trim()) errors.push("Name can't be blank")
+  if(!value('amount').trim()) errors.push("Amount can't be blank")
+  if(dateConstraintError) errors.push(dateConstraintError)
+  return errors.length?validationSentence(errors):error instanceof Error?error.message:'Unable to save transaction.'
 }
 
 function validateEntryableId(id:string|undefined,entry:TransactionListItem) {
@@ -112,7 +141,7 @@ transactionRoutes.post('/transactions',async(c)=>{
   const {nested,fields,type} = transactionEntryParams(await form(c),true)
   try {
     validateEntryType(type)
-    const id = await saveTransaction(c.env.DB,fields,undefined,{preserveText:nested,queue:c.env.JOBS})
+    const id = await saveTransaction(c.env.DB,{...fields,date:fields.date??''},undefined,{preserveText:nested,queue:c.env.JOBS})
     await autoMatchTransfer(c.env.DB,id)
     const entry = await transactionDetail(c.env.DB,id)
     if (!nested) {
@@ -128,7 +157,8 @@ transactionRoutes.post('/transactions',async(c)=>{
     return redirect(c,destination,message)
   } catch (error) {
     if (!nested || !(error instanceof InputError) || error.status!==422 || c.req.header('Accept')?.includes('application/json')) throw error
-    return newTransaction(c,c.req.query('account_id'),fields.nature==='inflow'?'inflow':'outflow',fields,error.message)
+    return newTransaction(c,c.req.query('account_id'),fields.nature==='inflow'?'inflow':'outflow',fields,
+      await newTransactionValidationError(c,fields,error))
   }
 })
 

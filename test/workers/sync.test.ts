@@ -141,7 +141,8 @@ test('starts household rules and account children, then propagates a child failu
 
   const rules = (await first<{id:string}>(db,'SELECT id FROM jobs WHERE ref=?','refresh:'+family))!.id
   await deliver(rules)
-  await deliver((await first<{id:string}>(db,"SELECT id FROM jobs WHERE kind='rule' AND ref=?",rule))!.id)
+  const ruleJob=(await first<{id:string}>(db,"SELECT id FROM jobs WHERE kind='rule' AND ref=?",rule))!.id
+  for(let step=0;step<10&&(await state(ruleJob))?.state!=='complete';step++) await deliver(ruleJob)
   expect(await first(db,'SELECT name FROM entries WHERE id=?',entry)).toEqual({name:'Updated during refresh'})
 
   await deliver(children[0].id)

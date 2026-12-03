@@ -3,6 +3,7 @@ import { Menu } from '../../DS/menu'
 import { Tooltip } from '../../DS/tooltip'
 import { displayLongDate } from '../../../helpers/languages_helper'
 import { Pagination } from '../../../views/shared/_pagination'
+import { resourceDeletionConfirm } from '../../../views/layouts/application'
 import type { Account, queryEntries } from '../../../models/ledger'
 import type { AccountActivityBalance } from '../../../services/finance_compute'
 import { formatMoney } from '../../../../lib/money'
@@ -77,7 +78,7 @@ export function ActivityFeed({ account, entries, pagination, params, search, bal
       data-bulk-select-target="selectionBar">
       <div class="flex items-center gap-2"><input type="checkbox" checked class="checkbox checkbox--dark" data-action="bulk-select#deselectAll" />
         <p data-bulk-select-target="selectionBarText"></p></div>
-      <form method="post" action="/transactions/bulk_deletion" data-turbo-confirm="Delete selected entries?" data-turbo-frame="_top">
+      <form method="post" action="/transactions/bulk_deletion" data-turbo-confirm={resourceDeletionConfirm('entry')} data-turbo-frame="_top">
         <button type="button" data-bulk-select-scope-param="bulk_delete" data-action="bulk-select#submitBulkRequest"
           class="p-1.5 text-secondary hover:bg-inverse rounded-md" title="Delete selected entries"><Icon name="trash-2" /></button>
       </form>

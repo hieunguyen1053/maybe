@@ -56,7 +56,7 @@ export function TransactionsIndex({ results, choices, state, calendar, locale }:
           <div class="flex items-center gap-1 text-white">
             <TurboFrame id={bulkEditFrame} />
             <a class="p-1.5 rounded-md hover:bg-inverse" href="/transactions/bulk_update/new" aria-label="Edit selected transactions" title="Edit" data-turbo-frame={bulkEditFrame}><Icon name="pencil" /></a>
-            <form action="/transactions/bulk_deletion" method="post" data-turbo-confirm="Delete selected transactions?" data-turbo-frame="_top">
+            <form action="/transactions/bulk_deletion" method="post" data-turbo-confirm="true" data-turbo-frame="_top">
               <button type="button" class="p-1.5 rounded-md hover:bg-inverse" aria-label="Delete selected transactions" title="Delete"
                 data-bulk-select-scope-param="bulk_delete" data-action="bulk-select#submitBulkRequest"><Icon name="trash-2" /></button>
             </form>

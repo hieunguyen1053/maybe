@@ -82,22 +82,46 @@ export function TransactionDayGroup({ date, entries, compact = false, titleId, c
   </div>
 }
 
+export function EntryAvatar({entry}:{entry:TransactionListItem}) {
+  if(entry.kind==='transaction'&&entry.merchant_logo_url)
+    return <img src={entry.merchant_logo_url} class="h-6 w-6 shrink-0 rounded-full" loading="lazy" alt="" />
+  const color='var(--color-gray-500)'
+  return <div class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border"
+    style={`background-color:color-mix(in oklab,${color} 10%,transparent);border-color:color-mix(in oklab,${color} 10%,transparent);color:${color}`}>
+    <span class="text-center text-xs font-medium uppercase">{Array.from(entry.name)[0]}</span>
+  </div>
+}
+
+export function OneTimeMarker({entry}:{entry:TransactionListItem}) {
+  if(entry.transaction_kind!=='one_time') return null
+  const label=`One-time ${entry.amount.startsWith('-')?'income':'expense'} (excluded from averages)`
+  return <span class="flex shrink-0 items-center text-orange-500" title={label} aria-label={label}><Icon name="asterisk" size="sm" color="current" /></span>
+}
+
 export function TransactionRow({ entry, compact = false }: { entry: TransactionListItem; compact?: boolean }) {
   const amount = new Money(entry.amount)
   const category = entry.category_name ?? (entry.transfer_id ? 'Transfer' : 'Uncategorized')
   const drawer = entryUrl(entry)
   const transfer = isTransferTransaction(entry)
-  const accountLabel = transfer ? `${entry.transaction_kind==='loan_payment'?'Loan Payment':'Transfer'} • ${entry.account_name}` : entry.account_name
+  const accountLabel = transfer ? `${entry.transaction_kind==='loan_payment'?'Loan Payment':'Transfer'} • ${entry.account_name}` : undefined
   const row = <>
     <div class={compact ? 'min-w-0' : 'col-span-7 md:col-span-8 flex items-center gap-3 min-w-0'}>
       {!compact && <input type="checkbox" class="checkbox checkbox--light" aria-label={`Select ${entry.name}`} value={entry.id}
         data-bulk-select-target="row" data-action="bulk-select#toggleRowSelection" data-id={entry.id} disabled={Boolean(entry.transfer_id)} />}
-      <div class="min-w-0">
-        {compact ? <span class="block truncate font-medium group-hover:underline" title={entry.name}>{entry.name}</span>
-          : <a href={drawer} data-turbo-frame="drawer" class="block truncate font-medium hover:underline">{entry.name}</a>}
-        <span class={compact ? 'block truncate text-xs text-secondary' : 'text-xs text-secondary'}>{accountLabel}</span>
-        {compact ? <span class="block truncate text-xs text-secondary @min-[20rem]/day-panel:hidden" title={category}>{category}</span>
-          : <TransferMatchActions entry={entry} />}
+      <div class="flex min-w-0 items-center gap-2">
+        <EntryAvatar entry={entry} />
+        <div class="min-w-0">
+          <div class="flex min-w-0 items-center gap-1">
+            {compact ? <span class="block truncate font-medium group-hover:underline" title={entry.name}>{entry.name}</span>
+              : <a href={drawer} data-turbo-frame="drawer" class="block truncate font-medium hover:underline">{entry.name}</a>}
+            <OneTimeMarker entry={entry} />
+            {!compact && <TransferMatchActions entry={entry} />}
+          </div>
+          <span class={compact ? 'block truncate text-xs text-secondary' : 'text-xs text-secondary'}>
+            {accountLabel ? accountLabel : <a href={`/accounts/${entry.account_id}?tab=transactions`} data-turbo-frame="_top" class="hover:underline">{entry.account_name}</a>}
+          </span>
+          {compact && <span class="block truncate text-xs text-secondary @min-[20rem]/day-panel:hidden" title={category}>{category}</span>}
+        </div>
       </div>
     </div>
     <div class={`hidden text-secondary ${compact ? 'truncate @min-[20rem]/day-panel:block' : 'md:block md:col-span-2 min-w-0'}`}>

@@ -24,7 +24,8 @@ export function NewTransaction({ accounts, categories, tags, account, nature, er
   const isIncome = nature === 'inflow'
   return <Dialog title="New transaction">
     <form method="post" action="/transactions" class="space-y-4" data-turbo-frame="_top">
-      {error && <p class="text-sm text-destructive" role="alert">{error}</p>}
+      {error && <div class="flex items-center gap-2" role="alert"><Icon name="circle-alert" size="sm" color="current" />
+        <p class="text-destructive text-sm">{error}</p></div>}
       <section><TransactionTypeTabs active={isIncome ? 'income' : 'expense'} account={account} />
         <input type="hidden" name="entry[nature]" value={nature} />
         <input type="hidden" name="entry[entryable_type]" value="Transaction" />

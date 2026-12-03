@@ -79,15 +79,19 @@ export const accountIdLength = 2048
 export const labelIdLength = 2048
 
 export async function getAccount(db: D1Database, id: unknown, familyId?:string) {
-  const account = await first<Account>(db,'SELECT * FROM visible_accounts WHERE id=? AND family_id='+(familyId===undefined?'(SELECT family_id FROM family_preferences WHERE id=1)':'?'),
+  const account = await first<Account>(db,`SELECT a.* FROM accounts a LEFT JOIN imports i ON i.id=a.import_id
+    WHERE a.id=? AND a.family_id=${familyId===undefined?'(SELECT family_id FROM family_preferences WHERE id=1)':'?'}
+      AND (a.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert') OR a.deletion_status='pending_deletion')`,
     required(id,'Account',accountIdLength),...(familyId===undefined?[]:[familyId]))
   if (!account) throw new InputError('Account not found.', 404)
   return account
 }
 
 export function firstAccountValuation(db: D1Database, id: string) {
-  return first<Pick<Entry,'amount'|'currency'>>(db,
-    "SELECT amount,currency FROM ledger WHERE account_id=? AND kind='valuation' ORDER BY date,id LIMIT 1",id)
+  return first<Pick<Entry,'amount'|'currency'>>(db,`SELECT e.amount,e.currency FROM entries e JOIN accounts a ON a.id=e.account_id
+    LEFT JOIN imports i ON i.id=e.import_id WHERE e.account_id=? AND a.family_id=(SELECT family_id FROM family_preferences WHERE id=1)
+      AND e.kind='valuation' AND (e.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert'))
+    ORDER BY e.date,e.id LIMIT 1`,id)
 }
 
 export function accountInput(body: Input, current?: Account,timeZone=defaultTimeZone) {
@@ -235,7 +239,7 @@ export async function signedEntryInput(db:D1Database,body:Input,previous?:Entry,
   const merchant = body.merchant_id === undefined ? previous?.merchant_id ?? null : optional(body.merchant_id, 'Merchant', 64)
   const submittedTags = preserveText && Array.isArray(body.tag_ids)
     ? body.tag_ids.filter((tag)=>tag!==null && tag!==false && !(typeof tag==='string' && !tag.trim())) : body.tag_ids
-  const tags = submittedTags===undefined ? null : identifiers(submittedTags,preserveText?Infinity:25,labelIdLength)
+  const tags = submittedTags===undefined ? null : identifiers(submittedTags,Infinity,labelIdLength)
   const exclude = body.excluded === undefined ? previous?.excluded ?? 0 : Number(body.excluded === '1' || body.excluded === true)
   return { account, name, day, amount: amount.toFixed(), code, notes, category, merchant, tags, exclude }
 }
@@ -280,7 +284,9 @@ function tagStatements(db: D1Database, id: string, tags: string[] | null) {
 }
 
 export async function getEntry(db: D1Database, id: string) {
-  const entry = await first<Entry>(db, 'SELECT * FROM ledger WHERE id = ?', id)
+  const entry = await first<Entry>(db,`SELECT e.* FROM entries e JOIN accounts a ON a.id=e.account_id LEFT JOIN imports i ON i.id=e.import_id
+    WHERE e.id=? AND a.family_id=(SELECT family_id FROM family_preferences WHERE id=1)
+      AND (e.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert'))`,id)
   if (!entry) throw new InputError('Transaction not found', 404)
   return entry
 }
@@ -387,8 +393,9 @@ export async function saveTransaction(db:D1Database,body:Input,id?:string,
 
 async function destroyEntries(db:D1Database,ids:string[],accountIds:string[],queue?:JobQueue) {
   const selected=JSON.stringify(ids)
-  const openings=await rows<{account_id:string}>(db,`SELECT DISTINCT account_id FROM ledger
-    WHERE id IN (SELECT value FROM json_each(?)) AND kind='valuation' AND valuation_type='opening_anchor'`,selected)
+  const openings=await rows<{account_id:string}>(db,`SELECT DISTINCT e.account_id FROM entries e LEFT JOIN imports i ON i.id=e.import_id
+    WHERE e.id IN (SELECT value FROM json_each(?)) AND e.kind='valuation' AND e.valuation_type='opening_anchor'
+      AND (e.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert'))`,selected)
   const statements = [sql(db,'DELETE FROM entries WHERE id IN (SELECT value FROM json_each(?)) RETURNING id',selected)]
   if (openings.length) statements.push(refreshOpeningBalance(db,openings.map(({account_id})=>account_id),await familyToday(db)))
   const result = await commitAccountWrites(db,[...statements,touchLedger(db)],accountIds,queue)
@@ -493,6 +500,7 @@ function ilikeRegex(pattern:string) {
 type EntryQueryOptions = {
   web?: boolean; order?: 'asc' | 'desc'; includeDisabled?: boolean; defaultPerPage?: number; lastPageOnOverflow?: boolean
   apiFilters?:boolean; railsTagSummary?:boolean; familyId?:string
+  pendingDeletionAccountId?:string
   calendar?: { start: string; end: string; day: string }
 }
 
@@ -507,6 +515,12 @@ async function queryEntriesPage(db: D1Database, query: Query, arrays: Record<str
   options: EntryQueryOptions) {
   const { page, perPage } = pageParams(query,options.defaultPerPage??25)
   const { calendar } = options
+  const entryFrom=options.pendingDeletionAccountId
+    ? 'entries e JOIN accounts a ON a.id=e.account_id LEFT JOIN imports i ON i.id=e.import_id'
+    : 'ledger e JOIN visible_accounts a ON a.id=e.account_id'
+  const entryDetailSql=options.pendingDeletionAccountId
+    ? detailSql.replace('FROM ledger e JOIN visible_accounts a ON a.id = e.account_id',`FROM ${entryFrom}`)
+    : detailSql
   const summarize = options.web && !includeAll
   const summaryCurrency = summarize ? await familyCurrency(db) : 'VND'
   const rateJoin = 'LEFT JOIN market_rates r ON r.date=e.date AND r.from_currency=e.currency AND r.to_currency=?'
@@ -546,6 +560,11 @@ async function queryEntriesPage(db: D1Database, query: Query, arrays: Record<str
   const matchingTagArgs = countTagMatches?[tagNames]:[]
   function condition(clause: string, item: string | undefined) {
     if (item !== undefined && item !== '') { where.push(clause); args.push(item) }
+  }
+  if(options.pendingDeletionAccountId) {
+    condition('a.id=?',options.pendingDeletionAccountId)
+    where.push("a.deletion_status='pending_deletion'")
+    where.push("(e.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert'))")
   }
   function inList(column: string, name: string) {
     const data = arrays[name] ?? (query[name] === undefined ? [] : [query[name]])
@@ -629,7 +648,7 @@ async function queryEntriesPage(db: D1Database, query: Query, arrays: Record<str
       const cursorArgs=cursor?[cursor.date,Number(cursor.kind==='valuation'),cursor.created_at,cursor.id]:[]
       const candidates=await rows<SearchCandidate>(db,`SELECT e.id,e.date,e.created_at,e.name,e.notes,e.amount,e.transaction_kind,e.currency,e.kind,
           m.name AS merchant_name,${summarize ? 'r.rate' : 'NULL AS rate'},${matchingTagCount} AS matching_tags
-        FROM ledger e JOIN visible_accounts a ON a.id=e.account_id
+        FROM ${entryFrom}
         ${entryLabelJoins}
         ${summarize ? rateJoin : ''}
         ${candidateFilter}${cursorWhere} ORDER BY e.date ${order},CASE WHEN e.kind='valuation' THEN 1 ELSE 0 END ${order},
@@ -649,7 +668,7 @@ async function queryEntriesPage(db: D1Database, query: Query, arrays: Record<str
     }
     let entries:Detail[]=[]
     if(selectedIds.length) {
-      const detailRows=await rows<Detail>(db,detailSql+' WHERE e.id IN (SELECT value FROM json_each(?))',JSON.stringify(selectedIds))
+      const detailRows=await rows<Detail>(db,entryDetailSql+' WHERE e.id IN (SELECT value FROM json_each(?))',JSON.stringify(selectedIds))
       const details=new Map(detailRows.map((entry)=>[entry.id,entry]))
       entries=selectedIds.flatMap((id)=>{const entry=details.get(id);return entry?[entry]:[]})
     }
@@ -658,12 +677,12 @@ async function queryEntriesPage(db: D1Database, query: Query, arrays: Record<str
   const selectedFilter = calendar ? `${filter} AND e.date = ?` : filter
   const selectedArgs = calendar ? [...args, calendar.day] : args
   const results = await db.batch([
-    sql(db, detailSql + selectedFilter + ` ORDER BY e.date ${order},CASE WHEN e.kind='valuation' THEN 1 ELSE 0 END ${order},
+    sql(db, entryDetailSql + selectedFilter + ` ORDER BY e.date ${order},CASE WHEN e.kind='valuation' THEN 1 ELSE 0 END ${order},
       e.created_at ${order},e.id ${order} LIMIT ? OFFSET ?`, ...selectedArgs, perPage, (page - 1) * perPage),
-    sql(db, `SELECT COUNT(*) AS count FROM ledger e JOIN visible_accounts a ON a.id=e.account_id
+    sql(db, `SELECT COUNT(*) AS count FROM ${entryFrom}
       ${entryLabelJoins}` + selectedFilter, ...selectedArgs),
     ...(summarize ? [sql(db, `SELECT e.date,e.amount,e.transaction_kind,r.rate,${matchingTagCount} AS matching_tags
-      FROM ledger e JOIN visible_accounts a ON a.id=e.account_id ${entryLabelJoins}
+      FROM ${entryFrom} ${entryLabelJoins}
       ${rateJoin}
       ` + filter, ...matchingTagArgs,summaryCurrency,...args)] : []),
   ])
@@ -714,7 +733,7 @@ export async function bulkTransactions(db: D1Database, data: Input, queue?:JobQu
   const merchant = typeof data.merchant_id === 'string' && data.merchant_id.trim() ? data.merchant_id : undefined
   // Rails omits a missing tag field. Its multiple select submits an empty value to clear the tags.
   const rawTags = Array.isArray(data.tag_ids) ? data.tag_ids : data.tag_ids === undefined ? [] : [data.tag_ids]
-  const tags = rawTags.length ? identifiers(rawTags.filter((tag)=>typeof tag!=='string'||tag.trim()),25,labelIdLength) : undefined
+  const tags = rawTags.length ? identifiers(rawTags.filter((tag)=>typeof tag!=='string'||tag.trim()),Infinity,labelIdLength) : undefined
   if (category || merchant || tags) {
     if (selection.some(({ kind }) => kind !== 'transaction' && kind !== 'transfer'))
       throw new InputError('Category, merchant and tags can only be updated for transactions.')
@@ -745,9 +764,9 @@ export async function bulkTransactions(db: D1Database, data: Input, queue?:JobQu
   }
   const mutations = [sql(db, `UPDATE entries SET ${update.join(',')} WHERE id IN (${selected}) RETURNING id`, ...values, list)]
   if (tags) mutations.push(
-    sql(db, `DELETE FROM entry_tags WHERE entry_id IN (${selected})`, list),
-    sql(db, `INSERT INTO entry_tags(entry_id,tag_id) SELECT picked.id,t.value FROM (${selected}) picked CROSS JOIN json_each(?) t`,
-      list, JSON.stringify(tags)),
+    sql(db, 'DELETE FROM entry_tags WHERE entry_id IN (SELECT value FROM json_each(?))',list),
+    sql(db, `INSERT INTO entry_tags(entry_id,tag_id)
+      SELECT selected.value,t.value FROM json_each(?) selected CROSS JOIN json_each(?) t`,list,JSON.stringify(tags)),
   )
   mutations.push(sql(db, `UPDATE entries SET tag_locked=1 WHERE id IN (${selected}) AND kind IN ('transaction','transfer')
     AND tag_locked=0 AND EXISTS(SELECT 1 FROM entry_tags WHERE entry_id=entries.id)`, list))
@@ -949,20 +968,22 @@ export async function updateTradeEntry(db: D1Database, entry: Entry, data: Input
 type ValuationKey = {column:'id'|'date';value:string}
 
 function refreshOpeningBalance(db:D1Database,accounts:string[],currentDay:string,updatedValuation?:ValuationKey) {
+  const accountEntries=`entries e LEFT JOIN imports i ON i.id=e.import_id WHERE e.account_id=a.id
+    AND (e.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert'))`
   return sql(db,`UPDATE accounts AS a SET (opening_balance,opening_date,updated_at)=(
     SELECT COALESCE(anchor.amount,'0'),COALESCE(anchor.date,
       (SELECT MIN(day) FROM (
-        SELECT MIN(date) AS day FROM ledger WHERE account_id=a.id AND kind='valuation'
+        SELECT MIN(e.date) AS day FROM ${accountEntries} AND e.kind='valuation'
         UNION ALL
-        SELECT date(MIN(date),'-1 day') FROM ledger WHERE account_id=a.id AND kind<>'valuation'
+        SELECT date(MIN(e.date),'-1 day') FROM ${accountEntries} AND e.kind<>'valuation'
       )),?),strftime('%Y-%m-%dT%H:%M:%fZ','now')
-    FROM (SELECT 1) seed LEFT JOIN ledger anchor ON anchor.id=(
-      SELECT id FROM ledger WHERE account_id=a.id AND kind='valuation' AND valuation_type='opening_anchor'
-      ORDER BY date,id LIMIT 1
+    FROM (SELECT 1) seed LEFT JOIN entries anchor ON anchor.id=(
+      SELECT e.id FROM ${accountEntries} AND e.kind='valuation' AND e.valuation_type='opening_anchor'
+      ORDER BY e.date,e.id LIMIT 1
     )
   ) WHERE a.id IN (SELECT value FROM json_each(?))
     AND a.family_id=(SELECT family_id FROM family_preferences WHERE id=1)
-    ${updatedValuation?`AND EXISTS(SELECT 1 FROM ledger e WHERE e.account_id=a.id AND e.kind='valuation'
+    ${updatedValuation?`AND EXISTS(SELECT 1 FROM ${accountEntries} AND e.kind='valuation'
       AND e.valuation_type='opening_anchor' AND e.${updatedValuation.column}=?)`:''}`,
     currentDay,JSON.stringify(accounts),...(updatedValuation?[updatedValuation.value]:[]))
 }
@@ -975,19 +996,21 @@ function valuationStatements(db:D1Database,account:Account,{day,amount,currentDa
   const newName=optional(name,'Name')
   const newNotes=optional(notes,'Notes',4096)
   const replaceNotes=Number(notes!==undefined)
+  const published=`(e.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert'))`
   const operation = id!==undefined
     ? sql(db,`UPDATE entries SET date=?,name=COALESCE(?,name),amount=?,amount_key=?,
       currency=(SELECT currency FROM accounts WHERE id=entries.account_id),
       notes=CASE WHEN ? THEN ? ELSE notes END,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-      WHERE account_id=? AND id=? AND kind='valuation' AND EXISTS(SELECT 1 FROM ledger WHERE id=entries.id)
+      WHERE account_id=? AND id=? AND kind='valuation' AND EXISTS(SELECT 1 FROM entries e LEFT JOIN imports i ON i.id=e.import_id
+        WHERE e.id=entries.id AND ${published})
       RETURNING id`,day,newName,amount,amountKey(amount),replaceNotes,newNotes,account.id,id)
     : sql(db,`INSERT INTO entries(id,account_id,kind,date,name,amount,amount_key,currency,notes,valuation_type,valuation_id)
-      SELECT ?,a.id,'valuation',?,?,?,?,a.currency,?,'reconciliation',? FROM visible_accounts a
+      SELECT ?,a.id,'valuation',?,?,?,?,a.currency,?,'reconciliation',? FROM accounts a LEFT JOIN imports i ON i.id=a.import_id
       WHERE a.id=? AND a.family_id=(SELECT family_id FROM family_preferences WHERE id=1)
+        AND (a.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert') OR a.deletion_status='pending_deletion')
       ON CONFLICT(account_id,date) WHERE kind='valuation' DO UPDATE SET
         name=COALESCE(?,entries.name),amount=excluded.amount,amount_key=excluded.amount_key,currency=excluded.currency,
         notes=CASE WHEN ? THEN excluded.notes ELSE entries.notes END,updated_at=excluded.updated_at
-      WHERE EXISTS(SELECT 1 FROM ledger WHERE id=entries.id)
       RETURNING id`,
       crypto.randomUUID(),day,newName??valuationName,amount,amountKey(amount),newNotes,crypto.randomUUID(),
       account.id,newName,replaceNotes)
@@ -1000,7 +1023,9 @@ export async function saveValuation(db:D1Database,data:Input,id?:string,queue?:J
   const day=entryDate(data.date,timeZone)
   const amount=decimal(data.amount).toFixed()
   const key:ValuationKey = id===undefined?{column:'date',value:day}:{column:'id',value:id}
-  const saved = {query:`SELECT 1 FROM ledger e WHERE e.account_id=? AND e.kind='valuation' AND e.${key.column}=?`,values:[account.id,key.value]}
+  const saved = {query:`SELECT 1 FROM entries e JOIN accounts a ON a.id=e.account_id LEFT JOIN imports i ON i.id=e.import_id
+    WHERE e.account_id=? AND e.kind='valuation' AND e.${key.column}=? AND a.family_id=(SELECT family_id FROM family_preferences WHERE id=1)
+      AND (e.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert'))`,values:[account.id,key.value]}
   try {
     const [result] = await commitAccountWrites(db,[
       ...valuationStatements(db,account,{day,amount,id,currentDay:today(timeZone),name:data.name,notes:data.notes}),

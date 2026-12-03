@@ -2,10 +2,10 @@
 import { env as workerEnv, exports as workerExports } from 'cloudflare:workers'
 import { applyD1Migrations } from 'cloudflare:test'
 import { beforeAll, expect, test, vi } from 'vitest'
-import { processJob } from '../../app/jobs/application_job'
-import { familyToday, first, rows, sql } from '../../app/models/application_record'
+import { processJob, runRule } from '../../app/jobs/application_job'
+import { familyToday, first, rows, sql, touchLedger } from '../../app/models/application_record'
 import { insertEntry, saveAccount, saveLabel } from '../../app/models/ledger'
-import { findRule, groupsFor } from '../../app/models/rule'
+import { findRule, groupsFor, saveRule } from '../../app/models/rule'
 import { shiftDate } from '../../app/models/period'
 import type { Bindings } from '../../config/worker_types'
 
@@ -28,6 +28,49 @@ beforeAll(async()=>{
   const login = await request('/sessions','POST',{email:'owner@rule-fidelity.test',password})
   expect(login.status).toBe(303)
   cookie = login.headers.get('Set-Cookie')!.split(';')[0]
+})
+
+test('does not record rule enrichments or bump the ledger for identical values',async()=>{
+  const db=env.DB
+  const account=await saveAccount(db,{name:'Rule no-op account',type:'depository',currency:'VND'})
+  const category=await saveLabel(db,'categories',{name:'Rule no-op category',classification:'expense'})
+  const tag=await saveLabel(db,'tags',{name:'Rule no-op tag'})
+  const entry='rule-noop-entry'
+  await db.batch([
+    insertEntry(db,entry,{accountId:account,domainId:'rule-noop-transaction',name:'No-op rule candidate',date:await familyToday(db),
+      amount:'250',currency:'VND',category,categoryLocked:false}),
+    sql(db,'INSERT INTO entry_tags(entry_id,tag_id) VALUES (?,?)',entry,tag),
+  ])
+  const base={active:'1',condition_0_0_field:'name',condition_0_0_operator:'=',condition_0_0_value:'No-op rule candidate'}
+  const categoryRule=await saveRule(db,{...base,name:'Same category rule',action_kind_0:'category',action_value_0_category:category})
+  const tagRule=await saveRule(db,{...base,name:'Same tag rule',action_kind_0:'tag',action_value_0_tag:tag})
+  const background={...env,JOBS:{send:async()=>{}} as unknown as Bindings['JOBS']}
+  async function apply(id:string) {
+    await runRule(background,id)
+    const job=(await first<{id:string}>(db,"SELECT id FROM jobs WHERE kind='rule' AND ref=?",id))!
+    for(let step=0;step<10;step++) {
+      if((await first<{state:string}>(db,'SELECT state FROM jobs WHERE id=?',job.id))?.state==='complete') break
+      await processJob(background,job.id)
+    }
+    expect(await first(db,'SELECT state FROM jobs WHERE id=?',job.id)).toEqual({state:'complete'})
+  }
+
+  try {
+    const initial=await first<{revision:number;updated_at:string}>(db,'SELECT revision,(SELECT updated_at FROM entries WHERE id=?) AS updated_at FROM ledger_revision WHERE id=1',entry)
+    await apply(categoryRule)
+    expect(await first<{revision:number}>(db,'SELECT revision FROM ledger_revision WHERE id=1')).toEqual({revision:initial!.revision})
+    expect(await rows(db,"SELECT id FROM data_enrichments WHERE enrichable_id='rule-noop-transaction' AND source='rule'")).toEqual([])
+
+    await apply(tagRule)
+    expect(await first<{revision:number}>(db,'SELECT revision FROM ledger_revision WHERE id=1')).toEqual({revision:initial!.revision})
+    expect(await first<{updated_at:string}>(db,'SELECT updated_at FROM entries WHERE id=?',entry)).toEqual({updated_at:initial!.updated_at})
+    expect(await rows(db,'SELECT tag_id FROM entry_tags WHERE entry_id=?',entry)).toEqual([{tag_id:tag}])
+    expect(await rows(db,"SELECT id FROM data_enrichments WHERE enrichable_id='rule-noop-transaction' AND attribute_name='tag_ids' AND source='rule'")).toEqual([])
+  } finally {
+    await db.batch([sql(db,"DELETE FROM jobs WHERE kind='rule' AND ref IN (?,?)",categoryRule,tagRule),
+      sql(db,'DELETE FROM rules WHERE id IN (?,?)',categoryRule,tagRule),sql(db,'DELETE FROM accounts WHERE id=?',account),
+      sql(db,'DELETE FROM categories WHERE id=?',category),sql(db,'DELETE FROM tags WHERE id=?',tag),touchLedger(db)])
+  }
 })
 
 test('previews and applies rules using exact Rails thresholds and preserves manual locks',async()=>{

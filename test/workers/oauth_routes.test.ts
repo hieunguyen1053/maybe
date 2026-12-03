@@ -129,3 +129,41 @@ test('matches Doorkeeper introspection for client and bearer credentials, expiry
   expect(revokedBearer.status).toBe(401)
   expect(await revokedBearer.json()).toMatchObject({error_description:'The access token was revoked'})
 })
+
+test('matches Doorkeeper token revocation ownership, public clients and token hints',async()=>{
+  const foreign = await request('/oauth/token','POST',{grant_type:'client_credentials',client_id:'other-app',client_secret:clientSecret})
+  const {access_token:foreignToken}=await foreign.json<{access_token:string}>()
+  const denied=await request('/oauth/revoke','POST',{...clients,token:foreignToken})
+  expect(denied.status).toBe(403)
+  expect(await denied.json()).toEqual({error:'unauthorized_client',error_description:'You are not authorized to revoke this token'})
+
+  const malformed=await request('/oauth/revoke','POST',{...clients,client_secret:'wrong',token:foreignToken})
+  expect(malformed.status).toBe(403)
+  expect(await malformed.json()).toEqual({error:'unauthorized_client',error_description:'You are not authorized to revoke this token'})
+
+  const timestamp=Math.floor(Date.now()/1000)
+  const publicAccess='public-token-to-revoke'
+  const publicRefresh='public-refresh-to-revoke'
+  const publicTokenHash=await digest(publicAccess)
+  await sql(env.DB,`INSERT INTO oauth_tokens(access_hash,refresh_hash,user_id,client_id,scope,created_at,expires_at,refresh_expires_at)
+    VALUES(?,?,?,'public-app','read',?,?,NULL)`,publicTokenHash,await digest(publicRefresh),'oauth-route-owner',timestamp,timestamp+3600).run()
+  const revoked=await request('/oauth/revoke','POST',{...clients,token:publicAccess})
+  expect(revoked.status).toBe(200)
+  expect(await revoked.json()).toEqual({})
+  expect(await sql(env.DB,'SELECT access_hash FROM oauth_tokens WHERE access_hash=?',publicTokenHash).first()).toBeNull()
+
+  const expiredAccess='expired-access-token'
+  const expiredRefresh='expired-refresh-token'
+  const expiredAccessHash=await digest(expiredAccess)
+  await sql(env.DB,`INSERT INTO oauth_tokens(access_hash,refresh_hash,user_id,client_id,scope,created_at,expires_at,refresh_expires_at)
+    VALUES(?,?,?,'native-app','read',?,?,NULL)`,expiredAccessHash,await digest(expiredRefresh),'oauth-route-owner',timestamp-7200,timestamp-1).run()
+  const expiredAccessRevoke=await request('/oauth/revoke','POST',{...clients,token:expiredAccess})
+  expect(expiredAccessRevoke.status).toBe(200)
+  expect(await expiredAccessRevoke.json()).toEqual({})
+  expect(await sql(env.DB,'SELECT access_hash FROM oauth_tokens WHERE access_hash=?',expiredAccessHash).first()).not.toBeNull()
+
+  const expiredRefreshRevoke=await request('/oauth/revoke','POST',{...clients,token:expiredRefresh,token_type_hint:'refresh_token'})
+  expect(expiredRefreshRevoke.status).toBe(200)
+  expect(await expiredRefreshRevoke.json()).toEqual({})
+  expect(await sql(env.DB,'SELECT access_hash FROM oauth_tokens WHERE access_hash=?',expiredAccessHash).first()).toBeNull()
+})

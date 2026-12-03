@@ -54,11 +54,9 @@ accountRoutes.on(['DELETE','POST'],'/accounts/:id',async(c)=>{
 })
 
 accountRoutes.get('/accounts/:id/sparkline', async (c) => {
-  const account = await first<Pick<Account,'id'|'currency'|'classification'>>(c.env.DB,`SELECT id,currency,classification
-    FROM visible_accounts WHERE id=? AND family_id=(SELECT family_id FROM family_preferences WHERE id=1)`,c.req.param('id'))
-  if (!account) throw new InputError('Account not found.',404)
+  const account = await getAccount(c.env.DB,c.req.param('id'))
   return cachedSparkline(c,`account:${account.id}`,async({locale})=>{
-    const report = await c.env.COMPUTE.getByName('report').dashboard('last_30_days','last_30_days',account.id)
+    const report = await c.env.COMPUTE.getByName('report').dashboard('last_30_days','last_30_days',account.id,'balance',account.deletion_status==='pending_deletion')
     return <Sparkline id={`sparkline_account_${account.id}`} chartId={`sparkline_chart_account_${account.id}`}
       series={chartSeries(report.trends,account.currency,account.classification==='liability'?'down':'up',locale)} />
   })
@@ -90,7 +88,8 @@ accountRoutes.get('/accounts/:id', async (c) => {
   }
   const activity = (async () => {
     const history = await queryEntries(c.env.DB, { ...paging, search, account_id:account.id }, {}, true,
-      { web:true, includeDisabled:true, defaultPerPage:10, lastPageOnOverflow:true })
+      { web:true, includeDisabled:true, defaultPerPage:10, lastPageOnOverflow:true,
+        ...(account.deletion_status==='pending_deletion'?{pendingDeletionAccountId:account.id}:{}) })
     const dates = [...new Set(history.entries.map((entry) => entry.date))]
     const balances = await accountReport.accountActivityBalances(account.id, dates)
     return <ActivityFeed account={account} entries={history.entries} pagination={history.pagination} params={params} search={search} balances={balances} locale={locale} />
@@ -101,7 +100,7 @@ accountRoutes.get('/accounts/:id', async (c) => {
   const validView:AccountChartView = ['balance','holdings_balance','cash_balance'].includes(view) ? view as AccountChartView : 'balance'
   const period = periodKey(c.req.query('period') ?? user.default_period)
   const [series, activityContent, valuation, syncing] = await Promise.all([
-    accountReport.dashboard(period,'last_30_days',account.id,validView), activity,
+    accountReport.dashboard(period,'last_30_days',account.id,validView,account.deletion_status==='pending_deletion'), activity,
     ['loan','vehicle','property'].includes(account.type) ? firstAccountValuation(c.env.DB,account.id) : null,
     syncVisibility(c),
   ])

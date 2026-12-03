@@ -39,10 +39,13 @@ export function holdingTrend(position: Position, averageCost: string | null) {
 export async function holdingAverageCosts(db: D1Database, account: AccountBalance, positions: Position[], day: string) {
   const costs = new Map<string, { total: InstanceType<typeof Money>; count: number }>()
   if (!positions.length) return new Map<string, string | null>()
-  const purchases = await rows<Buy>(db, `SELECT e.security_id,e.price,r.rate FROM ledger e
+  const pendingDeletion=account.deletion_status==='pending_deletion'
+  const entryFrom=pendingDeletion?'entries e LEFT JOIN imports i ON i.id=e.import_id':'ledger e'
+  const importFilter=pendingDeletion?" AND (e.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert'))":''
+  const purchases = await rows<Buy>(db, `SELECT e.security_id,e.price,r.rate FROM ${entryFrom}
     LEFT JOIN market_rates r ON r.from_currency=COALESCE(e.trade_currency,e.currency) AND r.to_currency=? AND r.date=e.date
     WHERE e.account_id=? AND e.kind='trade' AND e.date<=? AND e.price IS NOT NULL
-      AND CAST(e.quantity AS REAL)>0 AND e.security_id IN (SELECT value FROM json_each(?))`,
+      AND CAST(e.quantity AS REAL)>0 AND e.security_id IN (SELECT value FROM json_each(?))${importFilter}`,
   account.currency, account.id, day, JSON.stringify(positions.map(({id}) => id)))
   for (const { security_id, price, rate } of purchases) {
     const prior = costs.get(security_id)

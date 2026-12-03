@@ -3,8 +3,8 @@ import { env as workerEnv, exports as workerExports } from 'cloudflare:workers'
 import { applyD1Migrations } from 'cloudflare:test'
 import { expect, test } from 'vitest'
 import type { Bindings } from '../../config/worker_types'
-import { familyToday, sql } from '../../app/models/application_record'
-import { insertEntry, saveAccount, saveLabel, saveTransaction } from '../../app/models/ledger'
+import { familyToday, first, sql } from '../../app/models/application_record'
+import { bulkTransactions, insertEntry, saveAccount, saveLabel, saveTransaction } from '../../app/models/ledger'
 import { shiftDate } from '../../app/models/period'
 
 const env = workerEnv as unknown as Bindings & {TEST_MIGRATIONS:Parameters<typeof applyD1Migrations>[1]}
@@ -92,4 +92,12 @@ test('matches Rails amount boundaries, name filters and tag counts on the transa
   const calendar = await list(tagFilters)
   const activeDay = calendar.markup.match(new RegExp(`<a[^>]+data-calendar-date="${day}"[\\s\\S]*?</a>`))?.[0]
   expect(activeDay).toContain('title="25 ₫"')
+
+  const largeTags=await Promise.all(Array.from({length:27},(_,index)=>
+    saveLabel(db,'tags',{name:`Transaction tag limit ${index}`})))
+  const created=await saveTransaction(db,{name:'Transaction with 27 tags',account_id:account,date:day,amount:'1000',tag_ids:largeTags})
+  expect(await first(db,'SELECT COUNT(*) AS count FROM entry_tags WHERE entry_id=?',created)).toEqual({count:27})
+  const untagged=await saveTransaction(db,{name:'Bulk add 27 tags',account_id:account,date:day,amount:'2000'})
+  expect(await bulkTransactions(db,{ids:untagged,action:'update',tag_ids:largeTags})).toBe(1)
+  expect(await first(db,'SELECT COUNT(*) AS count FROM entry_tags WHERE entry_id=?',untagged)).toEqual({count:27})
 })

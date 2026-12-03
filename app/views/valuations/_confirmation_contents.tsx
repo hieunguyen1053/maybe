@@ -8,11 +8,11 @@ const balanceLabel: Record<Account['type'], string> = {
   crypto: 'crypto balance', other_asset: 'asset value', other_liability: 'liability balance',
 }
 
-export function ConfirmationContents({ account, day, amount, cash, updating, locale }: {
-  account: Account; day: string; amount: string; cash: string; updating: boolean; locale?:string
+export function ConfirmationContents({ account, day, amount, cash, updating }: {
+  account: Account; day: string; amount: string; cash: string; updating: boolean
 }) {
   const label = updating ? 'Update' : 'Set'
-  const formattedDate = <strong class="font-medium text-primary">{displayLongDate(day,locale)}</strong>
+  const formattedDate = <strong class="font-medium text-primary">{displayLongDate(day,'en')}</strong>
   const formattedAmount = <strong class="font-medium text-primary">{formatMoney(amount, account.currency)}</strong>
   const brokerageCash = new Money(cash)
   const holdings = new Money(amount).minus(brokerageCash)

@@ -477,10 +477,10 @@ export class FinanceCompute extends DurableObject<Bindings> {
     return calculate(this.env.DB, selected, { holdingSyncDay })
   }
 
-  async accountsById(ids:string[]) {
+  async accountsById(ids:string[],includePendingAccounts=false) {
     const selected=[...new Set(ids)]
     if(!selected.length) return []
-    const report = await calculate(this.env.DB,await familyToday(this.env.DB),{accountId:selected,includeTrends:false,latestBalances:true})
+    const report = await calculate(this.env.DB,await familyToday(this.env.DB),{accountId:selected,includeTrends:false,latestBalances:true,includePendingAccounts})
     return report.accounts.filter((account)=>selected.includes(account.id))
   }
 
@@ -493,18 +493,26 @@ export class FinanceCompute extends DurableObject<Bindings> {
   async accountActivityBalances(accountId:string,days:string[]):Promise<Record<string,AccountActivityBalance|null>> {
     const selected=[...new Set(days.map((day)=>date(day)))].sort()
     if(!selected.length) return {}
-    const account=await first<Account>(this.env.DB,'SELECT * FROM visible_accounts WHERE id=?',accountId)
+    const account=await first<Account>(this.env.DB,`SELECT a.* FROM accounts a LEFT JOIN imports i ON i.id=a.import_id
+      WHERE a.id=? AND a.family_id=(SELECT family_id FROM family_preferences WHERE id=1)
+        AND (a.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert') OR a.deletion_status='pending_deletion')`,accountId)
     if(!account) return Object.fromEntries(selected.map((day)=>[day,null]))
+    const pendingDeletion=account.deletion_status==='pending_deletion'
+    const entryFrom=pendingDeletion?'entries e LEFT JOIN imports i ON i.id=e.import_id':'ledger e'
+    const importFilter=pendingDeletion?" AND (e.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert'))":''
+    const rangeColumns=pendingDeletion
+      ? 'MAX(e.date) AS latest_entry,MIN(CASE WHEN e.kind=\'trade\' AND e.price IS NOT NULL THEN e.date END) AS first_trade'
+      : ledgerRangeColumns
     const balanceDates=[...new Set(selected.flatMap((day)=>[dateBefore(day,1),day]))].sort()
     const today = await familyToday(this.env.DB)
     const [report,activityEntries,ledgerRange]=await Promise.all([
-      calculate(this.env.DB, today, { accountId, historyDays:balanceDates, includeTrends:false }),
+      calculate(this.env.DB, today, { accountId, historyDays:balanceDates, includeTrends:false,includePendingAccounts:pendingDeletion }),
       rows<{date:string;kind:'transaction'|'transfer'|'trade';amount:string;rate:string|null}>(this.env.DB,`SELECT e.date,e.kind,e.amount,r.rate
-        FROM ledger e LEFT JOIN market_rates r ON r.date=e.date AND r.from_currency=e.currency AND r.to_currency=?
-        WHERE e.account_id=? AND e.date IN (SELECT value FROM json_each(?))
+        FROM ${entryFrom} LEFT JOIN market_rates r ON r.date=e.date AND r.from_currency=e.currency AND r.to_currency=?
+        WHERE e.account_id=? AND e.date IN (SELECT value FROM json_each(?))${importFilter}
           AND e.kind IN ('transaction','transfer','trade') ORDER BY e.date,e.created_at,e.id`,
         account.currency,accountId,JSON.stringify(selected)),
-      first<LedgerRange>(this.env.DB, `SELECT ${ledgerRangeColumns} FROM ledger WHERE account_id=?`, accountId),
+      first<LedgerRange>(this.env.DB, `SELECT ${rangeColumns} FROM ${entryFrom} WHERE e.account_id=?${importFilter}`, accountId),
     ])
     const computedAccount = report.accounts.find((row) => row.id === accountId)
     if (!computedAccount) return Object.fromEntries(selected.map((day) => [day, null]))
@@ -581,8 +589,8 @@ export class FinanceCompute extends DurableObject<Bindings> {
     return {asOfDate,accounts,histories:accountHistories!}
   }
 
-  async dashboard(period: PeriodKey, flowPeriod: PeriodKey, accountId?: string, chartView:AccountChartView='balance') {
-    return calculate(this.env.DB,await familyToday(this.env.DB),{period,flowPeriod,accountId,chartView,latestBalances:true})
+  async dashboard(period: PeriodKey, flowPeriod: PeriodKey, accountId?: string, chartView:AccountChartView='balance',includePendingAccounts=false) {
+    return calculate(this.env.DB,await familyToday(this.env.DB),{period,flowPeriod,accountId,chartView,latestBalances:true,includePendingAccounts})
   }
 
   async accountGroupTrend(ids: string[], chart: GroupChart) {

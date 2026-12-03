@@ -10,10 +10,11 @@ import trades from '../fixtures/files/imports/trades.csv?raw'
 import accounts from '../fixtures/files/imports/accounts.csv?raw'
 import oracle from '../fixtures/files/rails_csv_imports.json'
 import type { Bindings } from '../../config/worker_types'
-import { appendDraft, configureImport, createDraft, getImport, inspectImportRow, processJob, setDraftRow, setImportFile, submitImport, type ImportKind } from '../../app/jobs/application_job'
+import { appendDraft, configureImport, createDraft, getImport, importDate, inspectImportRow, processJob, setDraftRow, setImportFile, submitImport, type ImportKind } from '../../app/jobs/application_job'
 import { familyToday, first, rows, sql } from '../../app/models/application_record'
 import { accountableTypeNames } from '../../app/models/account/accountable'
 import { importMapKey } from '../../app/models/import/mapping'
+import { sanitizeImportNumber } from '../../app/models/import/row'
 import { parseImportCsv } from '../../app/models/import/csv'
 import { saveAccount, type Account } from '../../app/models/ledger'
 import { Money } from '../../lib/money'
@@ -23,6 +24,21 @@ const db = env.DB
 const owner = 'csv-fixture-owner'
 const background = {...env,JOBS:{send:async()=>{}} as unknown as Bindings['JOBS']}
 const numeric = (value:unknown)=>new Money(String(value)).toFixed()
+
+test('keeps Rails whitespace handling for French grouped number formats',()=>{
+  expect(sanitizeImportNumber('1 234,56','1 234,56')).toBe('1234.56')
+  expect(sanitizeImportNumber('1\u202f234,56','1 234,56')).toBe('')
+})
+
+test('matches Rails strptime year widths and reports normalized year range errors',()=>{
+  expect(importDate('02024-3-5','%Y-%m-%d','2024-12-31')).toBe('2024-03-05')
+  expect(importDate('+2024-3-5','%Y-%m-%d','2024-12-31')).toBe('2024-03-05')
+  expect(()=>importDate('999-1-1','%Y-%m-%d','2024-12-31')).toThrow('Date must be between 1994-12-31 and 2024-12-31.')
+  expect(()=>importDate('-1-1-1','%Y-%m-%d','2024-12-31')).toThrow('Date must be between 1994-12-31 and 2024-12-31.')
+  expect(()=>importDate('10000-1-1','%Y-%m-%d','2024-12-31')).toThrow('Date must be between 1994-12-31 and 2024-12-31.')
+  expect(()=>importDate('2024-13-01','%Y-%m-%d','2024-12-31')).toThrow('Date must exactly match the format: %Y-%m-%d.')
+  expect(()=>importDate('10000-13-01','%Y-%m-%d','2024-12-31')).toThrow('Date must exactly match the format: %Y-%m-%d.')
+})
 
 const fixtures = [
   {kind:'transactions',csv:transactions,format:'%Y-%m-%d',signage:'inflows_positive',fields:{

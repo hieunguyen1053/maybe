@@ -125,6 +125,15 @@ test('opens the original self-hosted Feedback destinations in the Settings layou
   expect(menu).toMatch(/href="https:\/\/link\.maybe\.co\/discord"[^>]+>.*?Contact<\/a>/s)
 })
 
+test('preserves the Rails external Privacy and Terms redirects',async()=>{
+  const privacy=await web('/privacy',owner)
+  expect(privacy.status).toBe(301)
+  expect(privacy.headers.get('Location')).toBe('https://maybefinance.com/privacy')
+  const terms=await web('/terms',owner)
+  expect(terms.status).toBe(301)
+  expect(terms.headers.get('Location')).toBe('https://maybefinance.com/tos')
+})
+
 test('renders the latest public GitHub release and caches the shared content',async()=>{
   const releaseHost='http://changelog-release.test'
   const request=(cookie:string)=>worker.fetch(new Request(releaseHost+'/changelog',{headers:{Cookie:cookie}}),env,createExecutionContext())

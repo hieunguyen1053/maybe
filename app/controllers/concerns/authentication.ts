@@ -660,12 +660,40 @@ auth.post('/oauth/token', async (c) => {
 auth.post('/oauth/revoke', async (c) => {
   const data = await c.req.parseBody()
   const client = await clientCredentials(c, data)
-  if (!client) return c.json({ error: 'invalid_client' }, 401)
-  if (typeof data.token === 'string') {
-    const token = await digest(data.token)
-    await sql(c.env.DB, 'DELETE FROM oauth_tokens WHERE client_id = ? AND (access_hash = ? OR refresh_hash = ?)', client.id, token, token).run()
+  const unauthorized = () => c.json({error:'unauthorized_client',error_description:'You are not authorized to revoke this token'},403)
+  if (!client) return unauthorized()
+  if (typeof data.token !== 'string' || !data.token || data.token.length > 256) return c.json({})
+
+  const hash=await digest(data.token)
+  const lookup=(column:'access_hash'|'refresh_hash')=>first<{
+    access_hash:string;client_id:string|null;expires_at:number
+  }>(c.env.DB,`SELECT t.access_hash,t.client_id,t.expires_at FROM oauth_tokens t
+    JOIN users u ON u.id=t.user_id JOIN family_preferences f ON f.id=1 AND f.family_id=u.family_id
+    WHERE u.active=1 AND t.${column}=?`,hash)
+  let token:{access_hash:string;client_id:string|null;expires_at:number}|null=null
+  let refresh=false
+  if(data.token_type_hint==='refresh_token') {
+    token=await lookup('refresh_hash')
+    refresh=Boolean(token)
+  } else {
+    token=await lookup('access_hash')
+    if(!token) {
+      token=await lookup('refresh_hash')
+      refresh=Boolean(token)
+    }
   }
-  return c.body(null, 200)
+  if(!token) return c.json({})
+
+  if(token.client_id) {
+    const owner=await first<{confidential:number}>(c.env.DB,'SELECT confidential FROM oauth_clients WHERE id=?',token.client_id)
+    if(owner?.confidential===1&&token.client_id!==client.id) return unauthorized()
+  }
+
+  // Doorkeeper only revokes an access token while it is accessible. A refresh
+  // token can still be revoked after its paired access token has expired.
+  if(refresh||token.expires_at>now())
+    await sql(c.env.DB,'DELETE FROM oauth_tokens WHERE access_hash=?',token.access_hash).run()
+  return c.json({})
 })
 
 auth.get('/oauth/token/info',async(c)=>{

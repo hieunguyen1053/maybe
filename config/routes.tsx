@@ -55,6 +55,7 @@ import type { Bindings, Environment, JobMessage } from './worker_types'
 import { Heading, Notice, Panel } from '../app/views/layouts/application'
 import { VerifyMfa } from '../app/views/mfa/verify'
 import { Login } from '../app/views/sessions/new'
+import pwaServiceWorker from '../app/views/pwa/service-worker-source.txt?raw'
 
 export { FinanceCompute } from '../app/services/finance_compute'
 
@@ -98,7 +99,7 @@ app.get('/manifest', (c) => c.json({
   start_url: '/', display: 'standalone', display_override: ['fullscreen','minimal-ui'], scope: '/',
   description: 'iFinance is your personal finance app.', theme_color: '#F9F9F9', background_color: '#F9F9F9',
 }))
-app.get('/service-worker', (c) => c.body('', 200, { 'Content-Type': 'text/javascript' }))
+app.get('/service-worker', (c) => c.body(pwaServiceWorker, 200, { 'Content-Type': 'text/javascript' }))
 app.get('/recede_historical_location',(c)=>c.html('Going back…'))
 app.get('/resume_historical_location',(c)=>c.html('Staying put…'))
 app.get('/refresh_historical_location',(c)=>c.html('Refreshing…'))
@@ -172,8 +173,8 @@ app.on(['PATCH','POST'],'/users/:id/rule_prompt_settings',async(c)=>{
   }
   return redirect(c,'/transactions')
 })
-app.get('/privacy', (c) => render(c, 'Privacy Policy', <><Heading title="Privacy Policy" /><p>Your household data is stored in your iFinance instance.</p></>))
-app.get('/terms', (c) => render(c, 'Terms of Service', <><Heading title="Terms of Service" /><p>iFinance is self-hosted software distributed under the AGPLv3.</p></>))
+app.get('/privacy', (c) => c.redirect('https://maybefinance.com/privacy',301))
+app.get('/terms', (c) => c.redirect('https://maybefinance.com/tos',301))
 app.route('/', pages)
 app.route('/', onboardingRoutes)
 app.route('/', currencies)

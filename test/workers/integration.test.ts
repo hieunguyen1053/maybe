@@ -21,6 +21,7 @@ import { autoMatchTransfer } from '../../app/models/transfer/matcher'
 import { actionsFor, findRule, groupsFor, saveRule, type Rule } from '../../app/models/rule'
 import type { Bindings } from '../../config/worker_types'
 import worker from '../../config/routes'
+import railsServiceWorker from '../../app/views/pwa/service-worker-source.txt?raw'
 
 const env = workerEnv as unknown as Bindings & { TEST_MIGRATIONS: Parameters<typeof applyD1Migrations>[1] }
 const host = 'http://ifinance.test'
@@ -58,6 +59,13 @@ beforeAll(async () => {
 }, 20_000)
 
 describe('iFinance in the Workers runtime', () => {
+  test('serves the Rails PWA service worker source',async()=>{
+    const response=await app.fetch(host+'/service-worker')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Content-Type')).toBe('text/javascript')
+    expect(await response.text()).toBe(railsServiceWorker)
+  })
+
   test('sends committed ledger revisions to authenticated tabs and disconnects revoked sessions', async () => {
     const db = env.DB
     const secondSession = await cookie('owner@test.local','test-password')
@@ -1582,6 +1590,85 @@ describe('iFinance in the Workers runtime', () => {
     expect(await first(env.DB,'SELECT id FROM entries WHERE id=?',secondValuationId)).toBeNull()
   })
 
+  test('keeps the Rails account detail route and activity available during scheduled deletion',async()=>{
+    const db=env.DB
+    const account=await saveAccount(db,{name:'Pending deletion account detail',type:'depository',currency:'VND',opening_balance:'50000'})
+    const entry='pending-deletion-account-detail-entry'
+    await db.batch([
+      insertEntry(db,entry,{accountId:account,date:today(),name:'Visible until account deletion',amount:'-12500',currency:'VND'}),
+      sql(db,"UPDATE accounts SET status='pending_deletion',deletion_status='pending_deletion' WHERE id=?",account),
+      touchLedger(db),
+    ])
+    try {
+      const response=await web(`/accounts/${account}`,owner)
+      expect(response.status).toBe(200)
+      const markup=await response.text()
+      expect(markup).toContain('Pending deletion account detail')
+      expect(markup).toContain('Visible until account deletion')
+    } finally {
+      await db.batch([sql(db,'DELETE FROM accounts WHERE id=?',account),touchLedger(db)])
+    }
+  })
+
+  test('keeps valuation and holdings flows available for accounts pending deletion',async()=>{
+    const db=env.DB
+    const account=await saveAccount(db,{name:'Pending investment detail',type:'investment',currency:'VND',opening_balance:'0'})
+    await saveSecurity(db,{ticker:'PEND',name:'Pending security',currency:'VND'})
+    const security=(await first<{id:string}>(db,"SELECT id FROM securities WHERE ticker='PEND'"))!.id
+    await saveTrade(db,{account_id:account,security_id:security,date:today(),quantity:'2',price:'50000',side:'buy',currency:'VND'})
+    await sql(db,"UPDATE accounts SET status='pending_deletion',deletion_status='pending_deletion' WHERE id=?",account).run()
+    try {
+      const holdings=await web(`/holdings?account_id=${account}`,owner)
+      expect(holdings.status).toBe(200)
+      expect(await holdings.text()).toContain('PEND')
+
+      const holding=await web(`/holdings/${encodeURIComponent(account+'~'+security)}`,owner)
+      expect(holding.status).toBe(200)
+      expect(await holding.text()).toContain('Pending security')
+
+      const values={'entry[account_id]':account,'entry[date]':today(),'entry[amount]':'125000'}
+      const preview=await form('/valuations/confirm_create',values,owner)
+      expect(preview.status).toBe(200)
+      expect((await form('/valuations',values,owner)).status).toBe(303)
+      const valuation=(await first<{id:string}>(db,"SELECT id FROM entries WHERE account_id=? AND kind='valuation' AND valuation_type='reconciliation'",account))!
+      expect(await first(db,'SELECT amount FROM entries WHERE id=?',valuation.id)).toEqual({amount:'125000'})
+      const updatePreview=await form(`/valuations/${valuation.id}/confirm_update`,{
+        'entry[date]':today(),'entry[amount]':'130000',
+      },owner)
+      expect(updatePreview.status).toBe(200)
+      expect((await form(`/valuations/${valuation.id}`,{'entry[date]':today(),'entry[amount]':'130000'},owner)).status).toBe(303)
+      expect(await first(db,'SELECT amount FROM entries WHERE id=?',valuation.id)).toEqual({amount:'130000'})
+      expect((await app.fetch(host+`/valuations/${valuation.id}`,{method:'DELETE',redirect:'manual',headers:{Origin:host,Cookie:owner}})).status).toBe(303)
+      expect(await first(db,'SELECT id FROM entries WHERE id=?',valuation.id)).toBeNull()
+
+      const holdingPath=`/holdings/${encodeURIComponent(account+'~'+security)}`
+      expect((await app.fetch(host+holdingPath,{method:'DELETE',redirect:'manual',headers:{Origin:host,Cookie:owner}})).status).toBe(303)
+      expect(await first(db,"SELECT id FROM entries WHERE account_id=? AND kind='trade' AND security_id=?",account,security)).toBeNull()
+    } finally {
+      await db.batch([sql(db,'DELETE FROM accounts WHERE id=?',account),touchLedger(db)])
+      await sql(db,'DELETE FROM securities WHERE id=?',security).run()
+    }
+  })
+
+  test('formats valuation confirmation dates like Rails regardless of household locale',async()=>{
+    const db=env.DB
+    const account=await saveAccount(db,{name:'Valuation locale fixture',type:'depository',currency:'VND'})
+    await sql(db,"UPDATE family_preferences SET locale='fr' WHERE id=1").run()
+    try {
+      const preview=await form('/valuations/confirm_create',{
+        'entry[account_id]':account,'entry[date]':'2024-03-05','entry[amount]':'1200',
+      },owner)
+      expect(preview.status).toBe(200)
+      expect(await preview.text()).toContain('March 05, 2024')
+    } finally {
+      await db.batch([
+        sql(db,"UPDATE family_preferences SET locale='en' WHERE id=1"),
+        sql(db,'DELETE FROM accounts WHERE id=?',account),
+        touchLedger(db),
+      ])
+    }
+  })
+
   test('pins valuation previews and updates to the owning account and preserves Rails conflict status', async () => {
     const firstId=await saveAccount(env.DB,{name:'Pinned valuation account',type:'investment',opening_balance:'0',currency:'VND',opening_date:'2024-01-01'})
     const secondId=await saveAccount(env.DB,{name:'Forged valuation account',type:'investment',opening_balance:'0',currency:'VND',opening_date:'2024-01-01'})
@@ -2339,6 +2426,29 @@ describe('iFinance in the Workers runtime', () => {
     expect((await web('/transactions?q%5Btypes%5D%5B%5D=transfer',owner)).status).toBe(200)
   })
 
+  test('matches Rails transfer selection and lookup for accounts pending deletion',async()=>{
+    const db=env.DB
+    const pending=await saveAccount(db,{name:'Transfer pending deletion',type:'depository',currency:'VND'})
+    const active=await saveAccount(db,{name:'Transfer active destination',type:'depository',currency:'VND'})
+    try {
+      await sql(db,"UPDATE accounts SET status='pending_deletion',deletion_status='pending_deletion' WHERE id=?",pending).run()
+      const modal=await web('/transfers/new',owner)
+      expect(modal.status).toBe(200)
+      expect(await modal.text()).toContain(`value="${pending}"`)
+
+      const created=await form('/transfers',{from_account_id:pending,to_account_id:active,amount:'1200',date:today()},owner)
+      expect(created.status).toBe(303)
+      expect(await first(db,'SELECT t.id FROM transfers t JOIN entries e ON e.transfer_id=t.id WHERE e.account_id=? LIMIT 1',pending))
+        .toEqual({id:expect.any(String)})
+    } finally {
+      await db.batch([
+        sql(db,'DELETE FROM transfers WHERE id IN (SELECT transfer_id FROM entries WHERE account_id IN (?,?))',pending,active),
+        sql(db,'DELETE FROM accounts WHERE id IN (?,?)',pending,active),
+        touchLedger(db),
+      ])
+    }
+  })
+
   test('creates, edits and removes transfers through the Rails modal and drawer routes', async () => {
     const db = env.DB
     const source = await saveAccount(db, { name:'Drawer cash account', type:'depository', currency:'VND' })
@@ -3075,7 +3185,7 @@ describe('iFinance in the Workers runtime', () => {
 
   test('parses configured date separators exactly', () => {
     expect(importDate('31.01.2024','%d.%m.%Y')).toBe('2024-01-31')
-    expect(()=>importDate('31x01x2024','%d.%m.%Y')).toThrow('Date does not match the selected date format.')
+    expect(()=>importDate('31x01x2024','%d.%m.%Y')).toThrow('Date must exactly match the format: %d.%m.%Y.')
     expect(()=>importDate(shiftDate(today(),1),'%Y-%m-%d')).toThrow('Date must be between')
   })
 
@@ -3091,12 +3201,12 @@ describe('iFinance in the Workers runtime', () => {
       expect(configured.headers.get('location')).toBe(`/imports/${id}/clean`)
       const validation=await inspectImportRows(db,await getImport(db,id),1,false)
       expect(validation.invalidCount).toBe(2)
-      expect(validation.rows[0].errors[0]).toContain('Date does not match the selected date format.')
+      expect(validation.rows[0].errors[0]).toContain('Date must exactly match the format: %d.%m.%Y.')
       expect(validation.rows[1].fieldErrors.amount).toBe('amount is required.')
       const clean=await web(`/imports/${id}/clean`,owner)
       const cleanMarkup=await clean.text()
       expect(cleanMarkup).toContain('2 rows have errors')
-      expect(cleanMarkup).toContain('Date does not match the selected date format.')
+      expect(cleanMarkup).toContain('Date must exactly match the format: %d.%m.%Y.')
       expect(cleanMarkup).toContain('amount is required.')
       const blocked=await web(`/imports/${id}/confirm`,owner)
       expect(blocked.headers.get('location')).toMatch(new RegExp(`^/imports/${id}/clean\\?view=errors`))

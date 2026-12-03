@@ -1,8 +1,8 @@
 import { Hono } from 'hono'
 import { Dialog } from '../components/DS/buttonish'
-import { familyToday, first, rows, sql, touchLedger } from '../models/application_record'
+import { familyToday, rows, sql, touchLedger } from '../models/application_record'
 import { holdingAverageCosts, holdingRouteKey, holdingRouteParts } from '../models/holding'
-import type { Entry } from '../models/ledger'
+import { getAccount, type Entry } from '../models/ledger'
 import { commitAccountWrites } from '../models/sync'
 import { currentSecurityPrice } from '../models/security'
 import { HoldingsIndex } from '../views/holdings/index'
@@ -17,11 +17,9 @@ export const holdingRoutes = new Hono<Environment>()
 holdingRoutes.get('/holdings/new', (c) => render(c, 'New holding', <Dialog title="New holding"><Empty>Coming soon...</Empty></Dialog>, 200, { frame:'modal' }))
 
 async function holdingsAccount(c: AppContext, accountId: string) {
-  const exists = await first(c.env.DB, 'SELECT id FROM visible_accounts WHERE id=? AND family_id=(SELECT family_id FROM family_preferences WHERE id=1)', accountId)
-  if (!exists) return
+  const account=await getAccount(c.env.DB,accountId)
   const compute = c.env.COMPUTE.getByName('report')
-  const { accounts } = await compute.report()
-  return accounts.find(({ id }) => id === accountId) ?? (await compute.accountsById([accountId]))[0]
+  return (await compute.accountsById([accountId],account.deletion_status==='pending_deletion'))[0]
 }
 
 holdingRoutes.get('/holdings', async (c) => {
@@ -56,8 +54,11 @@ holdingRoutes.get('/holdings/:id', async (c) => {
   const day = await familyToday(db)
   const [costs, trades, marketPrice] = await Promise.all([
     holdingAverageCosts(db, account, [position], day),
-    rows<Entry>(db, `SELECT * FROM ledger WHERE account_id=? AND security_id=? AND kind='trade'
-      ORDER BY date DESC,created_at DESC,id DESC`, account.id, position.id),
+    rows<Entry>(db, `SELECT e.* FROM ${account.deletion_status==='pending_deletion'
+      ? "entries e LEFT JOIN imports i ON i.id=e.import_id" : 'ledger e'}
+      WHERE e.account_id=? AND e.security_id=? AND e.kind='trade'
+        ${account.deletion_status==='pending_deletion'?"AND (e.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert'))":''}
+      ORDER BY e.date DESC,e.created_at DESC,e.id DESC`, account.id, position.id),
     currentSecurityPrice(db, position.id, day),
   ])
   const action = `/holdings/${encodeURIComponent(holdingRouteKey(account.id, position.id))}`
@@ -73,9 +74,12 @@ holdingRoutes.on(['DELETE', 'POST'], '/holdings/:id', async (c) => {
   if (!holding) return c.notFound()
   const { account, position } = holding
   const db = c.env.DB
+  const source=account.deletion_status==='pending_deletion'?'entries':'ledger'
   await commitAccountWrites(db,[
     sql(db, `DELETE FROM entries WHERE id IN (
-      SELECT id FROM ledger WHERE account_id=? AND security_id=? AND kind='trade'
+      SELECT e.id FROM ${source} e ${source==='entries'?'LEFT JOIN imports i ON i.id=e.import_id':''}
+      WHERE e.account_id=? AND e.security_id=? AND e.kind='trade'
+        ${source==='entries'?"AND (e.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert'))":''}
     )`,account.id,position.id),
     touchLedger(db),
   ],[account.id],c.env.JOBS)

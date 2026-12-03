@@ -13,7 +13,7 @@ export function importColumnKeys(kind: ImportKind, accountId: string | null): st
 
 export function sanitizeImportNumber(raw:string,format:string) {
   const normalized = format==='1 234,56'
-    ? raw.replace(/\s+/g,'').replaceAll(',','.')
+    ? raw.replace(/[ \t\n\v\f\r]+/g,'').replaceAll(',','.')
     : format==='1.234,56' ? raw.replace(/[^\d,.-]/g,'').replaceAll('.','').replaceAll(',','.')
     : format==='1,234' ? raw.replace(/[^\d-]/g,'')
     : raw.replace(/[^\d.-]/g,'')

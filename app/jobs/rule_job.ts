@@ -43,13 +43,16 @@ function directStatements(db:D1Database,job:RuleQueueJob,action:RuleAction,entri
   const selection = `id IN (SELECT value FROM json_each(?)) AND ${ownsJob}`
   const now = new Date().toISOString()
   if (action.kind==='tag') {
-    const unlocked = `SELECT id FROM entries WHERE tag_locked=0 AND ${selection}`
+    const eligible = `tag_locked=0 AND ${selection} AND NOT (
+      (SELECT COUNT(*) FROM entry_tags current_tags WHERE current_tags.entry_id=entries.id)=1
+      AND EXISTS(SELECT 1 FROM entry_tags current_tags WHERE current_tags.entry_id=entries.id AND current_tags.tag_id=?))`
+    const unlocked = `SELECT id FROM entries WHERE ${eligible}`
     return [recordEnrichments(db,'rule','Transaction','tag_ids',
-      `SELECT transaction_id AS id,json_array(?) AS value FROM entries WHERE tag_locked=0 AND ${selection}`,[action.value,ids,...lease]),
-      sql(db,`UPDATE entries SET updated_at=? WHERE tag_locked=0 AND ${selection}`,now,ids,...lease),
-      sql(db,`DELETE FROM entry_tags WHERE entry_id IN (${unlocked})`,ids,...lease),
-      sql(db,`INSERT OR IGNORE INTO entry_tags(entry_id,tag_id) SELECT id,? FROM entries WHERE tag_locked=0 AND ${selection}`,
-        action.value,ids,...lease)]
+      `SELECT transaction_id AS id,json_array(?) AS value FROM entries WHERE ${eligible}`,[action.value,ids,...lease,action.value]),
+      sql(db,`UPDATE entries SET updated_at=? WHERE ${eligible}`,now,ids,...lease,action.value),
+      sql(db,`DELETE FROM entry_tags WHERE entry_id IN (${unlocked})`,ids,...lease,action.value),
+      sql(db,`INSERT OR IGNORE INTO entry_tags(entry_id,tag_id) SELECT id,? FROM entries WHERE ${eligible}`,
+        action.value,ids,...lease,action.value)]
   }
   const columns = {category:['category_id','category_locked'],merchant:['merchant_id','merchant_locked'],rename:['name','name_locked']} as const
   const [column,lock] = columns[action.kind]
@@ -62,7 +65,7 @@ function directStatements(db:D1Database,job:RuleQueueJob,action:RuleAction,entri
 }
 
 function touchIfOwned(db:D1Database,job:RuleQueueJob) {
-  return sql(db,`UPDATE ledger_revision SET revision=revision+1 WHERE id=1 AND ${ownsJob}`,job.id,job.lease)
+  return sql(db,`UPDATE ledger_revision SET revision=revision+1 WHERE id=1 AND ${ownsJob} AND changes()>0`,job.id,job.lease)
 }
 
 async function legacyPage(env:Bindings,job:RuleQueueJob,rule:Rule) {

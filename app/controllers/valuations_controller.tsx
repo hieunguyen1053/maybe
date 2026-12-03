@@ -85,7 +85,7 @@ async function confirmation(c: AppContext, data: ValuationFields, existing?: Ent
       {existing ? <input type="hidden" name="_method" value="patch" /> : <input type="hidden" name="entry[account_id]" value={account.id} />}
       <input type="hidden" name="entry[date]" value={day} />
       <input type="hidden" name="entry[amount]" value={amount} />
-      <ConfirmationContents account={account} day={day} amount={amount} cash={cash} updating={Boolean(existing)} locale={c.get('user').family_locale} />
+      <ConfirmationContents account={account} day={day} amount={amount} cash={cash} updating={Boolean(existing)} />
       <Buttonish type="submit" classes="w-full justify-center">{existing ? 'Update' : 'Confirm'}</Buttonish>
     </form>
   </Dialog>,200,{frame:'modal'})
@@ -100,8 +100,9 @@ valuationRoutes.get('/valuations/new',async(c)=>{
 valuationRoutes.post('/valuations/confirm_create',async(c)=>confirmation(c,await form(c)))
 
 async function valuationEntry(c:AppContext,id:string) {
-  const entry = await first<Entry>(c.env.DB,`SELECT e.* FROM ledger e JOIN visible_accounts a ON a.id=e.account_id
-    WHERE e.id=? AND e.kind='valuation' AND a.family_id=(SELECT family_id FROM family_preferences WHERE id=1)`,id)
+  const entry = await first<Entry>(c.env.DB,`SELECT e.* FROM entries e JOIN accounts a ON a.id=e.account_id LEFT JOIN imports i ON i.id=e.import_id
+    WHERE e.id=? AND e.kind='valuation' AND a.family_id=(SELECT family_id FROM family_preferences WHERE id=1)
+      AND (e.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert'))`,id)
   if (!entry) throw new InputError('Valuation not found.',404)
   return entry
 }

@@ -479,12 +479,24 @@ export async function revertImport(env: Bindings, id: string) {
   await enqueue(env, jobId)
 }
 
-function validateImportDate(parsed:string,current=today()) {
+function minimumImportDate(current:string) {
   const cutoffYear=String(Number(current.slice(0,4))-30)
   const monthDay=current.slice(4)==='-02-29'?'-02-28':current.slice(4)
-  const minimum=cutoffYear+monthDay
+  return cutoffYear+monthDay
+}
+
+function importDateRangeError(current:string) {
+  return new InputError(`Date must be between ${minimumImportDate(current)} and ${current}.`)
+}
+
+function validateImportDate(parsed:string,current=today()) {
+  const minimum=minimumImportDate(current)
   if(parsed<minimum||parsed>current) throw new InputError(`Date must be between ${minimum} and ${current}.`)
   return parsed
+}
+
+function importDateFormatError(format:string) {
+  return new InputError(`Date must exactly match the format: ${format}.`)
 }
 
 export function importDate(raw: unknown, format='%m/%d/%Y',current=today()) {
@@ -492,7 +504,7 @@ export function importDate(raw: unknown, format='%m/%d/%Y',current=today()) {
   const trimmed = raw.trim()
   const keys:string[]=[]
   const tokens:Record<string,{key:string;pattern:string}>={
-    '%Y':{key:'year',pattern:'(\\d{4})'},'%m':{key:'month',pattern:'(\\d{1,2})'},
+    '%Y':{key:'year',pattern:'([+-]?\\d+)'},'%m':{key:'month',pattern:'(\\d{1,2})'},
     '%d':{key:'day',pattern:'(\\d{1,2})'},'%e':{key:'day',pattern:'\\s?(\\d{1,2})'},
   }
   let pattern='^'
@@ -508,10 +520,23 @@ export function importDate(raw: unknown, format='%m/%d/%Y',current=today()) {
   }
   // Rails Date.strptime consumes the configured date at the start of the cell.
   const match = new RegExp(pattern).exec(trimmed)
-  if(!match) throw new InputError('Date does not match the selected date format.')
+  if(!match) throw importDateFormatError(format)
   const values: Record<string,string> = {}
   for(const [index,key] of keys.entries()) values[key]=match[index+1].trim()
-  return validateImportDate(date(`${values.year}-${values.month.padStart(2,'0')}-${values.day.trim().padStart(2,'0')}`),current)
+  const month=Number(values.month),day=Number(values.day)
+  const yearDigits=values.year.replace(/^[+-]/,'')
+  const lastFourYearDigits=Number(yearDigits.slice(-4))
+  const leapYear=lastFourYearDigits%4===0&&(lastFourYearDigits%100!==0||lastFourYearDigits%400===0)
+  const daysInMonth=[31,leapYear?29:28,31,30,31,30,31,31,30,31,30,31][month-1]
+  if(!Number.isInteger(month)||!Number.isInteger(day)||month<1||month>12||day<1||day>daysInMonth)
+    throw importDateFormatError(format)
+  const magnitude=Number(yearDigits)
+  const year=values.year.startsWith('-')?-magnitude:magnitude
+  if(!Number.isSafeInteger(year)||year<0||year>9999) throw importDateRangeError(current)
+  let parsed:string
+  try { parsed=date(`${String(year).padStart(4,'0')}-${values.month.padStart(2,'0')}-${values.day.trim().padStart(2,'0')}`) }
+  catch { throw importDateFormatError(format) }
+  return validateImportDate(parsed,current)
 }
 
 export type ValidatedImportDraftRow = DraftRow & {

@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { Dialog } from '../components/DS/buttonish'
 import { familyToday, InputError, rows } from '../models/application_record'
-import { saveTransfer, transactionDetail, type Account, type Category } from '../models/ledger'
+import { familyAccounts, saveTransfer, transactionDetail, type Account, type Category } from '../models/ledger'
 import { findTransfer, removeTransferLink, updateTransferDetails, type Transfer } from '../models/transfer'
 import { TransferForm, type TransferDraft } from '../views/transfers/_form'
 import { TransferDrawer, transferErrorId } from '../views/transfers/show'
@@ -18,8 +18,7 @@ const streamHeaders = { 'Content-Type': streamType + '; charset=UTF-8', Vary: 'A
 async function transferModal(c: AppContext, draft?: TransferDraft, error?: string) {
   const db = c.env.DB
   const [accounts, today] = await Promise.all([
-    rows<Account>(db,`SELECT * FROM visible_accounts WHERE family_id=(SELECT family_id FROM family_preferences WHERE id=1)
-      ORDER BY name COLLATE NOCASE,id`),familyToday(db),
+    familyAccounts(db),familyToday(db),
   ])
   const modal = <Dialog title="New transfer"><TransferForm accounts={accounts} today={today} draft={draft} error={error} /></Dialog>
   if (error && c.req.header('Turbo-Frame') !== 'modal' && c.req.header('Accept')?.includes(streamType)) {

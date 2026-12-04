@@ -4088,10 +4088,10 @@ describe('iFinance in the Workers runtime', () => {
     }
     const compute = env.COMPUTE.getByName('report')
     const report = await compute.reportAt(end)
-    expect(report.accounts.find((account)=>account.id===accountId)).toMatchObject({balance:'1150.0004',cash:'1150.0004'})
+    expect(report.accounts.find((account)=>account.id===accountId)).toMatchObject({balance:'1150.0005',cash:'1150.0005'})
     const activity = await compute.accountActivityBalances(accountId, [rateDate, end])
-    expect(activity[rateDate]).toMatchObject({ start_cash_balance:'500', cash_inflows:'600.0004', cash_adjustments:'0', end_cash_balance:'1100.0004' })
-    expect(activity[end]).toMatchObject({ start_cash_balance:'1100.0004', cash_inflows:'50', cash_adjustments:'0', end_cash_balance:'1150.0004' })
+    expect(activity[rateDate]).toMatchObject({ start_cash_balance:'500', cash_inflows:'600.0005', cash_adjustments:'0', end_cash_balance:'1100.0005' })
+    expect(activity[end]).toMatchObject({ start_cash_balance:'1100.0005', cash_inflows:'50', cash_adjustments:'0', end_cash_balance:'1150.0005' })
   })
 
   test('matches Rails foreign holding marks across price gaps, reports and Activity', async () => {

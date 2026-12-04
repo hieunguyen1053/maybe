@@ -16,7 +16,7 @@ export function PropertyDetailsForm({account,year,draft={},error,notice}: {
     <input type="hidden" name="account[accountable_type]" value="Property" />
     {account && <input type="hidden" name="account[accountable_attributes][id]" value={account.accountable_id} />}
     <Field name="account[name]" label="Name" value={accountFieldText(draft.name ?? account?.name)} placeholder="Vacation home" required />
-    <Select name="account[subtype]" label="Property type" selected={selectedSubtype} placeholder="Select type" options={propertySubtypes} />
+    <Select name="account[subtype]" label="Property type" selected={selectedSubtype} placeholder="Select type" options={propertySubtypes} required />
     <div class="flex items-center gap-2">
       <Field name="account[accountable_attributes][year_built]" label="Year Built (optional)" type={accountNumberType(yearBuilt)}
         value={yearBuilt} min={1800} max={year} placeholder="1990" />

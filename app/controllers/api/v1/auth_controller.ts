@@ -118,7 +118,11 @@ authApi.post('/api/v1/auth/login', async (c) => {
         : { error: 'Invalid email or password' }, 401)
     throw error
   }
-  const device = mobileDeviceInfo(data.device)
+  let device:MobileDeviceInfo
+  try { device=mobileDeviceInfo(data.device) } catch (error) {
+    if (error instanceof InputError && error.status===400) return c.json({error:error.message},400)
+    throw error
+  }
   const issued = await issueMobileTokens(c.env.DB, user, device)
   if (!issued) return c.json({ error: 'Invalid email or password' }, 401)
   c.header('Cache-Control', 'no-store')

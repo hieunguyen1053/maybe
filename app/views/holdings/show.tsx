@@ -15,7 +15,11 @@ export function HoldingDrawer({ action, account, position, averageCost, marketPr
   const trend = holdingTrend(position, averageCost,locale)
   const description = 'This deletes the holding and all its trades in this account. This action cannot be undone.'
   const summary = 'px-3 py-2 rounded-xl cursor-pointer bg-surface text-sm font-medium'
-  return <Dialog title={<span class="text-2xl">{position.name || position.ticker}</span>} subtitle={position.ticker} variant="drawer">
+  const header = <div class="flex items-center justify-between gap-3">
+    <div><h3 class="text-2xl font-medium text-primary">{position.name || position.ticker}</h3><p class="text-sm text-secondary">{position.ticker}</p></div>
+    <img src={`https://logo.synthfinance.com/ticker/${position.ticker}`} loading="lazy" class="h-9 w-9 rounded-full" alt="" />
+  </div>
+  return <Dialog title={position.name || position.ticker} header={header} variant="drawer">
     <div class="space-y-4">
       <details open><summary class={summary}>Overview</summary>
         <dl class="space-y-3 px-3 py-2 pb-4 text-sm">

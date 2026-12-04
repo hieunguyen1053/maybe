@@ -1,26 +1,29 @@
 import { decimal, Money } from '../../lib/money'
-import { InputError, rows, sql } from './application_record'
+import { first, InputError, rows, sql } from './application_record'
 import type { Budget } from './budget'
 import type { Category } from './ledger'
 
-export type BudgetCategory = Category & { allocationId:string;amount:string;currency:string }
+export type BudgetCategory = Category & { allocationId:string;amount:string;currency:string;month:string }
 
 export function budgetCategories(db:D1Database,month:string) {
-  return rows<BudgetCategory>(db,`SELECT c.*,bc.id AS allocationId,bc.amount,bc.currency FROM budget_categories bc
+  return rows<BudgetCategory>(db,`SELECT c.*,bc.id AS allocationId,bc.amount,bc.currency,bc.month FROM budget_categories bc
     JOIN budgets b ON b.month=bc.month JOIN categories c ON c.id=bc.category_id AND c.family_id=b.family_id
     WHERE bc.month=? AND c.classification='expense' AND b.family_id=(SELECT family_id FROM family_preferences WHERE id=1)
     ORDER BY c.name COLLATE BINARY,c.id`,month)
 }
 
-export function findBudgetCategory(categories:BudgetCategory[],id:string) {
-  return categories.find((category)=>category.allocationId===id) ?? categories.find((category)=>category.id===id)
+export function familyBudgetCategory(db:D1Database,id:string) {
+  return first<BudgetCategory>(db,`SELECT c.*,bc.id AS allocationId,bc.amount,bc.currency,bc.month FROM budget_categories bc
+    JOIN budgets b ON b.month=bc.month AND b.family_id=(SELECT family_id FROM family_preferences WHERE id=1)
+    JOIN categories c ON c.id=bc.category_id AND c.family_id=b.family_id
+    WHERE bc.id=? AND c.classification='expense'`,id)
 }
 
-export async function updateBudgetCategory(db:D1Database,budget:Budget,category:BudgetCategory,input:unknown) {
+export async function updateBudgetCategory(db:D1Database,category:BudgetCategory,input:unknown) {
   const raw = input===undefined || input===null || input===false || (typeof input==='string'&&!input.trim()) ? '0' : input
   const amount = decimal(raw,'Budgeted spending').toFixed()
-  const result = await sql(db,`UPDATE budget_categories SET amount=?,updated_at=? WHERE id=? AND month=?`,
-    amount,new Date().toISOString(),category.allocationId,budget.month).run()
+  const result = await sql(db,`UPDATE budget_categories SET amount=?,updated_at=? WHERE id=?`,
+    amount,new Date().toISOString(),category.allocationId).run()
   if (!result.meta.changes) throw new InputError('Budget category not found.',404)
 }
 

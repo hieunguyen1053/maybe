@@ -2,6 +2,13 @@
 
 Ứng dụng quản lý tài chính gia đình với VND làm tiền tệ mặc định. Bản Workers dùng Hono, TypeScript, D1, Queues và Durable Objects. Giao dịch ngân hàng được nhập tay. CSV hỗ trợ nhập hàng loạt.
 
+## Đổi tài khoản giao dịch
+
+- Với giao dịch thu chi, mở **Details → Change account**, chọn tài khoản đúng rồi bấm **Save**.
+- Với transfer, mở **Overview → Change accounts**, chọn lại **From**, **To** hoặc cả hai rồi bấm **Save**. Cặp transfer, số tiền và ghi chú được giữ.
+
+Tài khoản mới phải đang hoạt động, cùng hộ gia đình và cùng loại tiền với giao dịch ở đầu được đổi.
+
 ## Chạy ở máy local
 
 Dùng Node.js 24 LTS và npm.

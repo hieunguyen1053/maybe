@@ -10,14 +10,16 @@ export function RuleActionRow({prefix,action,executors,persisted=false}: {
 }) {
   const executor = executors.find(({key})=>action && key===actionTypes[action.kind])??executors[0]
   const valueName = `${prefix}[value]`
-  const to = <span class="font-medium text-xs uppercase">to</span>
-  return <li data-controller="rule--actions" data-rule--actions-action-executors-value={JSON.stringify(executors)} class="flex items-center gap-2">
+  const to = <span class="font-medium text-primary uppercase text-xs">to</span>
+  return <li data-controller="rule--actions" data-rule--actions-action-executors-value={JSON.stringify(executors)} class="flex items-center gap-3">
     {persisted && <input type="hidden" name={`${prefix}[id]`} value={action?.id} />}
     <input type="hidden" name={`${prefix}[_destroy]`} value="0" data-rule--actions-target="destroyField" />
-    <div class="min-w-0 grow grid gap-2 sm:grid-cols-2">
-      <RuleSelect name={`${prefix}[action_type]`} label="Action" options={executors.map(({label,key})=>[label,key])} value={executor.key}
-        attributes={{'data-action':'change->rule--actions#handleActionTypeChange'}} />
-      <div class={`min-w-0 flex items-center gap-2 ${executor.type==='function'?'hidden':''}`} data-rule--actions-target="actionValue">
+    <div class="grow flex gap-2 items-center h-full">
+      <div class="grow">
+        <RuleSelect name={`${prefix}[action_type]`} label="Action" options={executors.map(({label,key})=>[label,key])} value={executor.key}
+          attributes={{'data-action':'change->rule--actions#handleActionTypeChange'}} />
+      </div>
+      <div class={`min-w-1/2 flex items-center gap-2 ${executor.type==='function'?'hidden':''}`} data-rule--actions-target="actionValue">
         {executor.type==='text'?<>{to}<input name={valueName} aria-label="Action value" class="form-field__input" value={action?.value??''} placeholder="Enter a value" /></>:
           executor.type==='select'?<>{to}<RuleSelect name={valueName} label="Action value" options={executor.options??[]} value={action?.value} /></>:null}
       </div>

@@ -34,12 +34,14 @@ export function publishImportLabels(db:D1Database,importId:string,familyId:strin
     familyId,importId),
     sql(db,`INSERT OR IGNORE INTO entry_tags(entry_id,tag_id)
       SELECT id,tag_id FROM (
+        SELECT id,tag_id,MIN(tag_position) AS first_position FROM (
         SELECT e.id,tag.key AS tag_position,COALESCE(mapped.id,(
           SELECT t.id FROM tags t WHERE t.family_id=? AND t.name=json_extract(tag.value,'$.name') COLLATE ${collation} ORDER BY t.id LIMIT 1
         )) AS tag_id ${staged} CROSS JOIN json_each(s.tags) tag
         LEFT JOIN tags mapped ON mapped.id=json_extract(tag.value,'$.id') AND mapped.family_id=?
         WHERE e.import_id=?
-      ) WHERE tag_id IS NOT NULL ORDER BY id,tag_position`,familyId,familyId,importId),
+        ) WHERE tag_id IS NOT NULL GROUP BY id,tag_id
+      ) ORDER BY id,first_position`,familyId,familyId,importId),
     sql(db,'DELETE FROM import_entry_labels WHERE entry_id IN (SELECT id FROM entries WHERE import_id=?)',importId),
   ]
 }

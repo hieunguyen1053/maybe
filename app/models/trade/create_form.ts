@@ -1,5 +1,4 @@
 import { currency, decimal } from '../../../lib/money'
-import { InputError } from '../application_record'
 import { getAccount, saveTrade, saveTransaction, saveTransfer } from '../ledger'
 import type { JobQueue } from '../../jobs/dispatch'
 
@@ -20,7 +19,6 @@ export function activityType(value:string|undefined) {
 
 export async function createTradeActivity(db:D1Database,model:TradeDraft,queue?:JobQueue) {
   const account = await getAccount(db,model.accountId)
-  if (!['investment','crypto'].includes(account.type)) throw new InputError('Select an investment or crypto account.')
   const code = currency(model.currency||account.currency)
   if (model.type==='buy'||model.type==='sell') {
     await saveTrade(db,{account_id:account.id,side:model.type,date:model.date,currency:code,quantity:model.qty,price:model.price,

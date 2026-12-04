@@ -55,13 +55,13 @@ async function marketData(c:AppContext,draft?:PriceDraft) {
     <Panel title="Portfolio"><div class="overflow-x-auto">
       <table class="table"><thead><tr><th>Account</th><th>Ticker</th><th>Quantity</th><th>Value</th></tr></thead>
         <tbody>{report.accounts.flatMap((a) => a.holdings.map((h) => <tr><td><a class="link" href={`/accounts/${a.id}`}>{a.name}</a></td>
-          <td>{h.ticker}</td><td>{h.quantity}</td><td>{h.value ? formatMoney(h.value, h.currency) : 'Not valued'}</td></tr>))}</tbody>
+          <td>{h.ticker}</td><td>{h.quantity}</td><td>{h.value ? formatMoney(h.value, h.currency,{locale:c.get('user').family_locale}) : 'Not valued'}</td></tr>))}</tbody>
       </table>
     </div>{!report.accounts.some((a) => a.holdings.length) && <Empty>No holdings yet.</Empty>}</Panel>
     <Panel title="Recent trades">
       {trades.length ? <ul class="divide-y divide-gray-200">{trades.map((trade) => <li class="flex flex-wrap justify-between gap-2 py-3 text-sm">
         <a class="link" href={`/trades/${trade.id}`} data-turbo-frame="drawer">{trade.ticker} · {trade.quantity?.startsWith('-') ? 'Sold' : 'Bought'} {trade.quantity?.replace('-', '')}</a>
-        <span>{displayDate(trade.date)}</span><span>{flowMoney(trade.amount, trade.currency)}</span></li>)}</ul> : <Empty>No trades yet.</Empty>}
+        <span>{displayDate(trade.date)}</span><span>{flowMoney(trade.amount, trade.currency,c.get('user').family_locale)}</span></li>)}</ul> : <Empty>No trades yet.</Empty>}
     </Panel>
     <Panel title="Securities"><form method="post" action="/securities" class="grid gap-3 sm:grid-cols-5">
       <Field label="Ticker" name="ticker" required /><Field label="Exchange" name="exchange" /><Field label="Name" name="name" required />
@@ -82,7 +82,7 @@ async function marketData(c:AppContext,draft?:PriceDraft) {
           selected={draft?.currency??currentQuote?.currency} />
         <div class="sm:col-span-2"><button class="button-secondary">Save price</button></div>
       </form> : <Empty>Add a security to enter prices.</Empty>}
-      {!!markets.length && <ul class="mt-4 divide-y divide-gray-200">{markets.map((p) => <li class="flex justify-between gap-2 py-2 text-sm"><span>{displayDate(p.date)} · {p.ticker}</span><span>{formatMoney(p.price, p.currency)}</span></li>)}</ul>}</Panel>
+      {!!markets.length && <ul class="mt-4 divide-y divide-gray-200">{markets.map((p) => <li class="flex justify-between gap-2 py-2 text-sm"><span>{displayDate(p.date)} · {p.ticker}</span><span>{formatMoney(p.price, p.currency,{locale:c.get('user').family_locale})}</span></li>)}</ul>}</Panel>
       <Panel title="Exchange rates"><form method="post" action="/exchange_rates" class="grid gap-3 sm:grid-cols-2">
         <Field name="from_currency" label="From currency" maxLength={3} placeholder="USD" required /><Field name="to_currency" label="To currency" value={report.currency} maxLength={3} required />
         <Field name="date" label="Date" type="date" value={todayDate} required /><Field name="rate" label="Rate" inputMode="decimal" required />

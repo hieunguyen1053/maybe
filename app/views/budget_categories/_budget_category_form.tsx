@@ -6,8 +6,8 @@ import { Notice } from '../layouts/application'
 export function budgetAllocationInputId(id:string) { return `budgeted_spending_budget_category_${id}` }
 export function budgetAllocationErrorId(id:string) { return `error_budget_category_${id}` }
 
-export function BudgetCategoryForm({budget,category,path,median,max,error}: {
-  budget:Budget;category:BudgetCategory;path:string;median:string;max?:string;error?:string
+export function BudgetCategoryForm({budget,category,path,median,max,error,locale='en'}: {
+  budget:Budget;category:BudgetCategory;path:string;median:string;max?:string;error?:string;locale?:string
 }) {
   const currency = currencyData(budget.currency)
   return <div id={`form_budget_category_${category.allocationId}`} class="w-full">
@@ -15,7 +15,7 @@ export function BudgetCategoryForm({budget,category,path,median,max,error}: {
       <div class="w-1 h-3 rounded-xl mt-1 shrink-0" style={`background-color:${category.color}`} />
       <label for={budgetAllocationInputId(category.allocationId)} class="min-w-0 text-sm mr-3">
         <span class="block text-primary font-medium mb-0.5">{category.name}</span>
-        <span class="block text-secondary">{formatMoney(median,category.currency,{precision:0})}/m avg</span>
+        <span class="block text-secondary">{formatMoney(median,category.currency,{precision:0,locale})}/m avg</span>
       </label>
       <form method="post" action={`${path}/budget_categories/${category.allocationId}`} data-controller="auto-submit-form" class="ml-auto">
         <input type="hidden" name="_method" value="patch" />

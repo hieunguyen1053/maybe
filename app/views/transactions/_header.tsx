@@ -7,7 +7,7 @@ import { isTransferTransaction } from '../../models/transaction'
 export function TransactionHeader({entry,locale}:{entry:Entry;locale?:string}) {
   return <header id={`header_entry_${entry.id}`} class="mb-4 space-y-1">
     <div class="flex items-center gap-4">
-      <h3 class="font-medium"><span class="text-2xl">{formatMoney(new Money(entry.amount).negated(),entry.currency)}</span>{' '}
+      <h3 class="font-medium"><span class="text-2xl">{formatMoney(new Money(entry.amount).negated(),entry.currency,{locale})}</span>{' '}
         <span class="text-lg text-secondary">{entry.currency}</span></h3>
       {isTransferTransaction(entry)&&<Icon name="arrow-right-left" />}
     </div>

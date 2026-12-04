@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { ActivityEntry } from '../components/UI/account/activity_entry'
 import { familyCurrency, familyToday, first, InputError } from '../models/application_record'
-import { allAccounts, deleteEntry, transactionDetail, updateTradeEntry, type Security } from '../models/ledger'
+import { allAccounts, deleteEntry, transactionDetail, updateTradeEntry, type Account, type Security } from '../models/ledger'
 import { currentSecurityPrice } from '../models/security'
 import { activityType, createTradeActivity, type TradeDraft } from '../models/trade/create_form'
 import { TradeModal } from '../views/trades/_form'
@@ -24,16 +24,16 @@ async function tradeContext(c: AppContext, id: string) {
 
 async function newTrade(c: AppContext, draft?: TradeDraft, error?: string) {
   const db = c.env.DB
-  const [accounts, security, today, householdCurrency] = await Promise.all([
-    allAccounts(db), draft?.security ? first<Security>(db,'SELECT * FROM securities WHERE id=?',draft.security) : null,
+  const accountId = c.req.query('account_id') || draft?.accountId
+  const [account, accounts, security, today, householdCurrency] = await Promise.all([
+    accountId ? first<Account>(db,'SELECT * FROM accounts WHERE id=? AND family_id=(SELECT family_id FROM family_preferences WHERE id=1)',accountId) : null,
+    allAccounts(db),
+    draft?.security ? first<Security>(db,'SELECT * FROM securities WHERE id=?',draft.security) : null,
     familyToday(db), familyCurrency(db),
   ])
-  const accountId = c.req.query('account_id')
-  const selected = accounts.find(({ id }) => id === accountId)
-  const account = selected && ['investment','crypto'].includes(selected.type) ? selected : undefined
-  const defaultCurrency = (selected??accounts.find(({id})=>id===draft?.accountId))?.currency??householdCurrency
-  const model = draft ? {...draft,currency:draft.currency||defaultCurrency} : { type:activityType(c.req.query('type'))??'buy', date:today, currency:defaultCurrency }
-  const modal = <TradeModal accounts={accounts} security={security} account={account} model={model} error={error} />
+  const defaultCurrency = account?.currency??householdCurrency
+  const model = draft ? {...draft,currency:draft.currency||defaultCurrency,accountId:account?.id??accountId} : { type:activityType(c.req.query('type'))??'buy', date:today, currency:defaultCurrency }
+  const modal = <TradeModal accounts={accounts} security={security} account={account??undefined} model={model} error={error} />
   if (error && c.req.header('Turbo-Frame') !== 'modal' && c.req.header('Accept')?.includes(stream)) {
     return c.html(<turbo-stream action="replace" target="modal"><template>{modal}</template></turbo-stream>, 422, streamHeaders)
   }
@@ -53,7 +53,7 @@ tradeRoutes.post('/trades', async (c) => {
     const value = data[`model[${name}]`] ?? data[legacy]
     return typeof value === 'string' ? value : undefined
   }
-  const accountId = c.req.query('account_id') || field('account_id')
+  const accountId = c.req.query('account_id')
   const rawType = field('type')
   const type = activityType(rawType)
   const ticker = field('ticker')?.trim() || field('manual_ticker')
@@ -65,6 +65,7 @@ tradeRoutes.post('/trades', async (c) => {
   }
 
   try {
+    if (!accountId) throw new InputError('Account not found.',404)
     if (rawType!==undefined && !type) throw new InputError('Select a valid transaction type.')
     const savedAccountId = await createTradeActivity(db,model,c.env.JOBS)
     const destination = backPath(c, `/accounts/${savedAccountId}`)

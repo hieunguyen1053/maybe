@@ -8,7 +8,8 @@ import { Empty, Heading, Panel, resourceDeletionConfirm } from '../views/layouts
 import { actionLabels, RuleEditor, type RuleChoices } from '../views/rules/_form'
 import { actionTypes } from '../models/rule/editor_params'
 import { runRule } from '../jobs/application_job'
-import { Buttonish, Dialog } from '../components/DS/buttonish'
+import { Buttonish, Dialog, Icon } from '../components/DS/buttonish'
+import { Toggle } from '../components/DS/toggle'
 import { Menu } from '../components/DS/menu'
 
 export const ruleRoutes = new Hono<Environment>()
@@ -86,6 +87,10 @@ ruleRoutes.get('/rules', async (c) => {
         method: 'delete', confirm: resourceDeletionConfirm('all rules', true) }]} />}
       <Buttonish href="/rules/new?resource_type=transaction" frame="modal" variant="primary" icon="plus">New rule</Buttonish>
     </Heading>
+    <div class="mb-2 flex items-center gap-2 py-4">
+      <Icon name="circle-alert" size="sm" />
+      <p class="text-sm text-secondary">AI-enabled rule actions will cost money. Be sure to filter as narrowly as possible to avoid unnecessary costs.</p>
+    </div>
     <Panel>{rules.length ? <>
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-tertiary px-2 pb-3 text-xs uppercase">
         <div class="flex items-center gap-1.5 font-medium text-secondary"><span>Rules</span><span class="text-subdued">·</span><span>{rules.length}</span></div>
@@ -124,16 +129,15 @@ ruleRoutes.get('/rules', async (c) => {
             <div class="flex items-center gap-2 mt-1">
               <span class="w-16 shrink-0 font-mono text-xs text-secondary">FOR</span>
               <p class="m-0 flex flex-wrap items-center gap-1.5"><span class="rounded-full border border-secondary px-2 py-1">
-                {!rule.effective_date || rule.effective_date === '1900-01-01' ? 'All past and future transactions' : `Transactions on or after ${ruleDateLabel(rule.effective_date)}`}
+              {!rule.effective_date || rule.effective_date === '1900-01-01' ? 'All past and future transactions' : `transactions on or after ${ruleDateLabel(rule.effective_date)}`}
               </span></p>
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-3">
-            <form method="post" action={`/rules/${rule.id}`} data-controller="auto-submit-form" class="flex items-center gap-2">
+            <form method="post" action={`/rules/${rule.id}`} data-controller="auto-submit-form" class="flex items-center">
               <input type="hidden" name="_method" value="patch" />
-              <input type="hidden" name="rule[active]" value="0" />
-              <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="rule[active]" value="1" checked={rule.active === 1}
-                data-auto-submit-form-target="auto" />Active</label>
+              <Toggle id={`rule_${rule.id}_active`} name="rule[active]" label="Active"
+                input={{checked:rule.active===1,'data-auto-submit-form-target':'auto'}} />
             </form>
             <Menu label={`Actions for ${rule.name??'unnamed rule'}`} items={[
               { text: 'Edit', href: `/rules/${rule.id}/edit`, icon: 'pencil', frame: 'modal' },

@@ -2,7 +2,7 @@ import type { Actor } from '../../../config/worker_types'
 import { Icon } from '../../components/DS/buttonish'
 import { releaseNotesUrl } from '../../models/provider/github'
 
-export function UserMenu({ user, path }: { user: Actor; path: string }) {
+export function UserMenu({ user, path, sessionId }: { user: Actor; path: string; sessionId:string }) {
   return <details class="relative" data-testid="user-menu">
     <summary class="cursor-pointer rounded-full list-none w-9 h-9 shrink-0" aria-label="User menu">
       <img alt="" src={`/settings/avatar/${user.id}`} width="36" height="36" class="rounded-full object-cover h-full w-full" />
@@ -19,7 +19,7 @@ export function UserMenu({ user, path }: { user: Actor; path: string }) {
         <a href="/changelog" class="px-3 py-2 flex gap-2 items-center rounded-lg hover:bg-container-hover text-sm"><Icon name="box" />Changelog</a>
         <a href="/feedback" class="px-3 py-2 flex gap-2 items-center rounded-lg hover:bg-container-hover text-sm"><Icon name="megaphone" />Feedback</a>
         <a href="https://link.maybe.co/discord" class="px-3 py-2 flex gap-2 items-center rounded-lg hover:bg-container-hover text-sm"><Icon name="message-square-more" />Contact</a>
-        <form method="post" action={`/sessions/${user.id}`}><input type="hidden" name="_method" value="delete" />
+        <form method="post" action={`/sessions/${sessionId}`}><input type="hidden" name="_method" value="delete" />
           <button class="px-3 py-2 flex gap-2 items-center rounded-lg hover:bg-container-hover w-full text-sm" type="submit"><Icon name="log-out" />Log out</button></form>
       </div>
     </div>

@@ -13,7 +13,8 @@ async function showMatcher(c: AppContext, id: string, selection?: MatchSelection
   const db = c.env.DB
   const entry = await transferMatchEntry(db, id)
   const [candidates, accounts] = await Promise.all([transferCandidates(db, entry), transferMatchAccounts(db, entry)])
-  const modal = <TransferMatchModal entry={entry} candidates={candidates} accounts={accounts} selection={selection} error={error?.message} />
+  const modal = <TransferMatchModal entry={entry} candidates={candidates} accounts={accounts} selection={selection} error={error?.message}
+    locale={c.get('user').family_locale} />
   const status = error?.status === 409 ? 409 : error ? 422 : 200
   if (error && c.req.header('Turbo-Frame') !== 'modal' && c.req.header('Accept')?.includes(streamType)) {
     return c.html(<turbo-stream action="replace" target="modal"><template>{modal}</template></turbo-stream>, status,

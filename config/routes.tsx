@@ -1,10 +1,9 @@
 import { Hono } from 'hono'
-import { raw } from 'hono/html'
 import { bodyLimit } from 'hono/body-limit'
 import { NONCE, secureHeaders } from 'hono/secure-headers'
 import { api } from '../app/controllers/api/v1/routes'
 import { mcp } from '../app/controllers/mcp/routes'
-import { auth, finishWebLogin, hasMfaChallenge, sameOrigin, signedIn, signOut, startWebLogin } from '../app/controllers/concerns/authentication'
+import { sameOrigin, signedIn } from '../app/controllers/concerns/authentication'
 import { familyExportRoutes } from '../app/controllers/family_exports_controller'
 import { currentSessionRoutes } from '../app/controllers/current_sessions_controller'
 import { holdingRoutes } from '../app/controllers/holdings_controller'
@@ -18,7 +17,7 @@ import { importMappingRoutes } from '../app/controllers/import/mappings_controll
 import { importRowRoutes } from '../app/controllers/import/rows_controller'
 import { importRoutes } from '../app/controllers/imports_controller'
 import { ruleRoutes } from '../app/controllers/rules_controller'
-import { first, InputError, sql } from '../app/models/application_record'
+import { first, InputError } from '../app/models/application_record'
 import { accountRoutes } from '../app/controllers/accounts_controller'
 import { ledgerUpdateRoutes, publishLedgerUpdate } from '../app/controllers/ledger_updates_controller'
 import { accountableSparklineRoutes } from '../app/controllers/accountable_sparklines_controller'
@@ -32,6 +31,7 @@ import { creditCardRoutes } from '../app/controllers/credit_cards_controller'
 import { vehicleRoutes } from '../app/controllers/vehicles_controller'
 import { propertyRoutes } from '../app/controllers/properties_controller'
 import { transactionRoutes } from '../app/controllers/transactions_controller'
+import { transactionCategoryRoutes } from '../app/controllers/transaction_categories_controller'
 import { bulkUpdateRoutes } from '../app/controllers/transactions/bulk_updates_controller'
 import { bulkDeletionRoutes } from '../app/controllers/transactions/bulk_deletions_controller'
 import { transferMatchRoutes } from '../app/controllers/transfer_matches_controller'
@@ -39,22 +39,27 @@ import { transferRoutes } from '../app/controllers/transfers_controller'
 import { budgetRoutes } from '../app/controllers/budgets_controller'
 import { budgetCategoryRoutes } from '../app/controllers/budget_categories_controller'
 import { categoryRoutes } from '../app/controllers/categories_controller'
+import { tagRoutes } from '../app/controllers/tags_controller'
+import { familyMerchantRoutes } from '../app/controllers/family_merchants_controller'
 import { securityRoutes } from '../app/controllers/securities_controller'
 import { tradeRoutes } from '../app/controllers/trades_controller'
 import { valuationRoutes } from '../app/controllers/valuations_controller'
 import { pages } from '../app/controllers/pages_controller'
 import { currencies } from '../app/controllers/currencies_controller'
-import { form, redirect, render } from '../app/controllers/application_controller'
+import { render } from '../app/controllers/application_controller'
 import { queueJobs, scheduleJobs } from '../app/jobs/application_job'
 import { settingsWeb } from '../app/controllers/settings/routes'
 import { authorizationRoutes } from '../app/controllers/doorkeeper/authorizations_controller'
+import { applicationRoutes } from '../app/controllers/doorkeeper/applications_controller'
 import { authorizedApplicationRoutes } from '../app/controllers/doorkeeper/authorized_applications_controller'
 import { tokenRoutes } from '../app/controllers/doorkeeper/tokens_controller'
 import { userRoutes } from '../app/controllers/users_controller'
+import { impersonationRoutes } from '../app/controllers/impersonation_sessions_controller'
+import { mfaRoutes } from '../app/controllers/mfa_controller'
+import { sessionRoutes } from '../app/controllers/sessions_controller'
+import { passwordRoutes } from '../app/controllers/passwords_controller'
 import type { Bindings, Environment, JobMessage } from './worker_types'
 import { Heading, Notice, Panel } from '../app/views/layouts/application'
-import { VerifyMfa } from '../app/views/mfa/verify'
-import { Login } from '../app/views/sessions/new'
 import pwaServiceWorker from '../app/views/pwa/service-worker-source.txt?raw'
 
 export { FinanceCompute } from '../app/services/finance_compute'
@@ -79,10 +84,16 @@ app.use('*', secureHeaders({
   },
   referrerPolicy: 'same-origin',
 }))
-app.use('*', bodyLimit({
+const standardBodyLimit=bodyLimit({
   maxSize: 400_000,
   onError: () => { throw new InputError('Request is too large.', 413) },
-}))
+})
+app.use('*',async(c,next)=>{
+  const avatarUpload=['POST','PUT','PATCH'].includes(c.req.method)&&/^\/users\/[^/]+$/.test(c.req.path)&&
+    (c.req.header('content-type')??'').toLowerCase().includes('multipart/form-data')
+  if(avatarUpload) return next()
+  return standardBodyLimit(c,next)
+})
 app.use('*',async(c,next)=>{
   await next()
   if (!['GET','HEAD','OPTIONS'].includes(c.req.method) && c.get('user') && c.req.path!=='/mcp') {
@@ -107,44 +118,6 @@ app.get('/up', async (c) => {
   await first(c.env.DB, 'SELECT revision FROM ledger_revision WHERE id=1')
   return c.json({ ok: true })
 })
-const allowedNext = (value: unknown) => typeof value === 'string' && /^\/oauth\/authorize\?[^\r\n]*$/.test(value) && value.length < 1500 ? value : undefined
-function login(c: Parameters<typeof render>[0], message?: string, status: 200 | 401 | 422 | 429 = 200, next?: string) {
-  c.header('Cache-Control', 'no-store')
-  return c.html(<>{raw('<!doctype html>')}<Login message={message} next={next} nonce={c.get('secureHeadersNonce')} /></>, status)
-}
-app.get('/sessions/new', (c) => login(c, undefined, 200, allowedNext(c.req.query('next'))))
-app.post('/sessions', sameOrigin, async (c) => {
-  const body = await form(c)
-  const next = allowedNext(body.next)
-  try {
-    const verifying = await startWebLogin(c, body, next)
-    return redirect(c, verifying ? '/mfa/verify' : next ?? '/')
-  } catch (error) {
-    if (error instanceof InputError) return login(c, error.status === 429 ? 'Too many attempts. Try again later.' : 'Invalid email or password.', error.status === 429 ? 429 : error.status === 401 ? 401 : 422, next)
-    throw error
-  }
-})
-app.get('/mfa/verify', async (c) => {
-  c.header('Cache-Control', 'no-store')
-  if (!await hasMfaChallenge(c)) return redirect(c, '/sessions/new')
-  return c.html(<>{raw('<!doctype html>')}<VerifyMfa nonce={c.get('secureHeadersNonce')} /></>)
-})
-app.post('/mfa/verify', sameOrigin, async (c) => {
-  const body = await form(c)
-  try { return redirect(c, await finishWebLogin(c, body.code)) }
-  catch (error) {
-    if (!(error instanceof InputError)) throw error
-    if (error.status === 401) return redirect(c, '/sessions/new')
-    c.header('Cache-Control', 'no-store')
-    return c.html(<>{raw('<!doctype html>')}<VerifyMfa notice={error.message} nonce={c.get('secureHeadersNonce')} /></>, error.status)
-  }
-})
-app.on(['DELETE', 'POST'], '/sessions/:id', sameOrigin, async (c) => {
-  await signOut(c)
-  return redirect(c, '/sessions/new')
-})
-
-app.route('/', auth)
 app.route('/', tokenRoutes)
 app.route('/', api)
 app.route('/', mcp)
@@ -153,26 +126,12 @@ for (const path of ['/', '/onboarding', '/onboarding/*', '/accounts/*', '/transa
   '/security_prices/*', '/exchange_rates/*', '/rules/*', '/imports/*', '/settings/*', '/family_exports/*', '/oauth/authorize', '/oauth/authorize/native', '/users/:id', '/users/*', '/current_session', '/changelog', '/feedback',
   '/depositories/*', '/properties/*', '/vehicles/*', '/credit_cards/*', '/loans/*', '/cryptos/*', '/other_assets/*', '/other_liabilities/*',
   '/accountable_sparklines/*', '/currencies/*', '/mfa/new', '/mfa', '/mfa/disable', '/password/edit', '/password', '/oauth/applications', '/oauth/applications/*',
+  '/impersonation_sessions', '/impersonation_sessions/*',
   '/oauth/authorized_applications', '/oauth/authorized_applications/*']) {
 app.use(path, signedIn, sameOrigin)
 }
 app.route('/', currentSessionRoutes)
 
-app.on(['PATCH','POST'],'/users/:id/rule_prompt_settings',async(c)=>{
-  const user=c.get('user')
-  if(c.req.param('id')!==user.id) return c.notFound()
-  const data=await form(c)
-  const disabled=data['user[rule_prompts_disabled]']
-  const values=Array.isArray(disabled)?disabled:[disabled]
-  const dismissed=typeof data['user[rule_prompt_dismissed_at]']==='string'
-  if(dismissed) await sql(c.env.DB,'UPDATE users SET rule_prompt_dismissed_at=?,rule_prompts_disabled=? WHERE id=?',
-    new Date().toISOString(),Number(values.includes('1')),user.id).run()
-  if(c.req.header('Accept')?.includes('text/vnd.turbo-stream.html')) {
-    return c.html(<turbo-stream action="update" target="cta"><template></template></turbo-stream>,200,
-      {'Content-Type':'text/vnd.turbo-stream.html; charset=UTF-8',Vary:'Accept'})
-  }
-  return redirect(c,'/transactions')
-})
 app.get('/privacy', (c) => c.redirect('https://maybefinance.com/privacy',301))
 app.get('/terms', (c) => c.redirect('https://maybefinance.com/tos',301))
 app.route('/', pages)
@@ -192,12 +151,15 @@ app.route('/', vehicleRoutes)
 app.route('/', propertyRoutes)
 app.route('/', bulkUpdateRoutes)
 app.route('/', bulkDeletionRoutes)
+app.route('/', transactionCategoryRoutes)
 app.route('/', transactionRoutes)
 app.route('/', transferMatchRoutes)
 app.route('/', transferRoutes)
 app.route('/', budgetRoutes)
 app.route('/', budgetCategoryRoutes)
 app.route('/', categoryRoutes)
+app.route('/', tagRoutes)
+app.route('/', familyMerchantRoutes)
 app.route('/', securityRoutes)
 app.route('/', holdingRoutes)
 app.route('/', tradeRoutes)
@@ -213,7 +175,12 @@ app.route('/', importRowRoutes)
 app.route('/', importRoutes)
 app.route('/', ruleRoutes)
 app.route('/', userRoutes)
+app.route('/', sessionRoutes)
+app.route('/', impersonationRoutes)
+app.route('/', passwordRoutes)
+app.route('/', mfaRoutes)
 app.route('/', settingsWeb)
+app.route('/', applicationRoutes)
 app.route('/', authorizationRoutes)
 app.route('/', authorizedApplicationRoutes)
 
@@ -253,7 +220,7 @@ export default {
       url.pathname = url.pathname.slice(0, -5)
       return app.fetch(new Request(url, request), env, ctx)
     }
-    if (/^\/oauth\/(?:authorized_applications(?:\/[^/]+)?|token\/info|introspect)\.json$/.test(url.pathname)) {
+    if (/^\/oauth\/(?:authorized_applications(?:\/[^/]+)?|applications(?:\/(?!new\.json$)[^/]+)?|token(?:\/info)?|revoke|introspect)\.json$/.test(url.pathname)) {
       url.pathname = url.pathname.slice(0,-5)
       const json = new Request(url,request)
       json.headers.set('Accept','application/json')

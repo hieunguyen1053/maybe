@@ -13,10 +13,12 @@ export function RuleConditionGroup({prefix,group,filters,persisted}: {
     <input type="hidden" name={`${prefix}[condition_type]`} value="compound" />
     <input type="hidden" name={`${prefix}[_destroy]`} value="0" data-rule--conditions-target="destroyField" />
     <div class="flex items-center justify-between gap-2">
-      <div class="flex items-center gap-2 text-sm"><span class="font-medium text-xs uppercase" data-condition-prefix>and</span>
-        <span class="text-secondary">Match</span>
-        <RuleSelect name={`${prefix}[operator]`} label="Condition group operator" options={[[ 'all','and' ],[ 'any','or' ]]} value={group?.operator??'and'} />
-        <span class="text-secondary">of the following conditions</span>
+      <div class="flex items-center gap-2">
+        <div class="pl-2" data-condition-prefix><span class="font-medium uppercase text-xs">and</span></div>
+        <p class="text-sm text-secondary">match</p>
+        <div class="w-fit"><RuleSelect name={`${prefix}[operator]`} label="Condition group operator"
+          options={[[ 'all','and' ],[ 'any','or' ]]} value={group?.operator??'and'} /></div>
+        <p class="text-sm text-secondary">of the following conditions</p>
       </div>
       <button type="button" aria-label="Remove condition group" class="p-2 rounded-md hover:bg-surface-hover"
         data-action="rule--conditions#remove" data-rule--conditions-destroy-param={String(saved)}><Icon name="trash-2" size="sm" /></button>

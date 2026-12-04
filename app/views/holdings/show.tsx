@@ -12,7 +12,7 @@ export function HoldingDrawer({ action, account, position, averageCost, marketPr
   marketPrice: SecurityPrice | null; trades: Entry[]; locale?:string
 }) {
   const weight = holdingWeight(position.value, account.balance)
-  const trend = holdingTrend(position, averageCost)
+  const trend = holdingTrend(position, averageCost,locale)
   const description = 'This deletes the holding and all its trades in this account. This action cannot be undone.'
   const summary = 'px-3 py-2 rounded-xl cursor-pointer bg-surface text-sm font-medium'
   return <Dialog title={<span class="text-2xl">{position.name || position.ticker}</span>} subtitle={position.ticker} variant="drawer">
@@ -21,9 +21,9 @@ export function HoldingDrawer({ action, account, position, averageCost, marketPr
         <dl class="space-y-3 px-3 py-2 pb-4 text-sm">
           {[
             ['Ticker', position.ticker],
-            ['Current Market Price', marketPrice ? formatMoney(marketPrice.price,marketPrice.currency) : 'Unknown'],
+            ['Current Market Price', marketPrice ? formatMoney(marketPrice.price,marketPrice.currency,{locale}) : 'Unknown'],
             ['Portfolio Weight', weight ? `${weight.toFixed(2)}%` : 'Unknown'],
-            ['Average Cost', averageCost === null ? 'Unknown' : formatMoney(averageCost,account.currency)],
+            ['Average Cost', averageCost === null ? 'Unknown' : formatMoney(averageCost,account.currency,{locale})],
             ['Total Return', trend ? <TrendChange trend={trend} /> : 'Unknown'],
           ].map(([label, value]) => <div class="flex items-center justify-between gap-4"><dt class="text-secondary">{label}</dt><dd class="text-primary">{value}</dd></div>)}
         </dl>
@@ -39,7 +39,7 @@ export function HoldingDrawer({ action, account, position, averageCost, marketPr
             <div aria-hidden="true" class="flex flex-col items-center gap-1.5 pt-2"><div class="rounded-full h-1.5 w-1.5 bg-gray-300" />
               {index < trades.length - 1 && <div class="h-12 w-px bg-alpha-black-200" />}</div>
             <div><p class="text-secondary text-xs uppercase">{displayLongDate(trade.date,locale)}</p>
-              <p>{new Money(trade.quantity ?? '0').toFixed()} shares of {position.ticker} at {trade.price === null ? 'Unknown' : formatMoney(trade.price,trade.trade_currency ?? trade.currency)}</p></div>
+              <p>{new Money(trade.quantity ?? '0').toFixed()} shares of {position.ticker} at {trade.price === null ? 'Unknown' : formatMoney(trade.price,trade.trade_currency ?? trade.currency,{locale})}</p></div>
           </li>)}
         </ul> : <p class="text-secondary">No trade history available for this holding.</p>}</div>
       </details>

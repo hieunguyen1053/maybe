@@ -1,5 +1,5 @@
 import { first, InputError, date, sql } from './application_record'
-import { decimalPrefix, Money } from '../../lib/money'
+import { bigDecimalPrefix, Money } from '../../lib/money'
 import type { Entry } from './ledger'
 import { ruleEditorParams } from './rule/editor_params'
 
@@ -51,7 +51,7 @@ export function matchesRule(entry: Pick<Entry, 'name' | 'amount' | 'merchant_id'
     if (condition.field === 'merchant') return entry.merchant_id === condition.value
     if (condition.field === 'amount') {
       const value = new Money(entry.amount).abs()
-      const target = new Money(decimalPrefix(String(condition.value))??0)
+      const target = new Money(bigDecimalPrefix(String(condition.value))??0)
       return { '=': () => value.eq(target), '!=': () => !value.eq(target),
         '>': () => value.gt(target), '>=': () => value.gte(target),
         '<': () => value.lt(target), '<=': () => value.lte(target) }[condition.operator]()

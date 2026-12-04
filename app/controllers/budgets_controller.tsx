@@ -1,7 +1,6 @@
 import { Hono } from 'hono'
 import type { Environment } from '../../config/worker_types'
 import { familyToday } from '../models/application_record'
-import { currencyData } from '../../lib/money'
 import { monthValue } from '../models/ledger'
 import { incomeStatementForPeriod } from '../models/income_statement'
 import { budgetEstimates, budgetParam, categoryBudgetEstimates, oldestBudgetMonth,
@@ -39,14 +38,14 @@ budgetRoutes.get('/budgets/:month_year',async(c)=>{
   const estimates = budget.initialized ? new Map() :
     await categoryBudgetEstimates(db,[uncategorizedBudgetCategoryId,...categories.map(({id})=>id)])
   return render(c,'Budgets',<BudgetView budget={budget} currentMonth={currentMonth} minMonth={minMonth}
-    categories={categories} actuals={actuals} tab={c.req.query('tab')} estimates={estimates} />)
+    categories={categories} actuals={actuals} tab={c.req.query('tab')} estimates={estimates} locale={c.get('user').family_locale} />)
 })
 
 budgetRoutes.get('/budgets/:month_year/edit',async(c)=>{
   const db = c.env.DB
   const {budget} = await openBudget(db,c.req.param('month_year'))
   const [estimates,categories] = await Promise.all([
-    budgetEstimates(db,currencyData(budget.currency).default_precision),budgetCategories(db,budget.month),
+    budgetEstimates(db,2),budgetCategories(db,budget.month),
   ])
   const wizard = budgetWizardNavigation(budget,'setup',allocationSummary(budget,categories).valid)
   return render(c,'Set up budget',<BudgetEdit budget={budget} estimates={estimates} />,200,{wizard})

@@ -53,7 +53,6 @@ export function AccountSubtypeField({account,draft,prompt,options}: {
       {!subtype && <option value="">{prompt}</option>}
       <option value="">None</option>
       {options.map(([value,label])=><option value={value} selected={value===subtype}>{label}</option>)}
-      {subtype && !options.some(([value])=>value===subtype) && <option value={subtype} selected>{subtype}</option>}
     </select>
   </div>
 }

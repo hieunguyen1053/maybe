@@ -22,7 +22,8 @@ pages.get('/', async (c) => {
   const period = periodKey(c.req.query('period') ?? user.default_period)
   const cashflowPeriod = periodKey(c.req.query('cashflow_period'))
   const cashflow = familyToday(c.env.DB).then((day)=>incomeStatementForPeriod(c.env.DB,periodStart(day,cashflowPeriod),day)).then(cashflowSankey)
-  if (c.req.header('turbo-frame') === 'cashflow_sankey_section') return c.html(<CashflowSankey period={cashflowPeriod} graph={await cashflow} />)
+  if (c.req.header('turbo-frame') === 'cashflow_sankey_section')
+    return c.html(<CashflowSankey period={cashflowPeriod} graph={await cashflow} locale={user.family_locale} />)
   const [report,sankey,anyAccount,syncs] = await Promise.all([
     c.env.COMPUTE.getByName('report').dashboard(period, cashflowPeriod),
     cashflow,

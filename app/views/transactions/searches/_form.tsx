@@ -50,16 +50,18 @@ export function TransactionFilters({ state, choices, perPage }: { state: Transac
     if (key === 'merchant') return checks('merchants',choices.merchants,'Filter merchants')
     if (key === 'tag') return checks('tags',choices.tags,'Filter tags')
     if (key === 'type') return checks('types', [{ name: 'Income', value: 'income' }, { name: 'Expense', value: 'expense' }, { name: 'Transfer', value: 'transfer' }])
-    if (key === 'date') return <div class="flex flex-col gap-3">
-      <label class="text-sm" for="q_start_date">Start date</label><input class="form-field__input" id="q_start_date" type="date" name="q[start_date]" value={list(values.start_date)[0]} />
-      <label class="text-sm" for="q_end_date">End date</label><input class="form-field__input" id="q_end_date" type="date" name="q[end_date]" value={list(values.end_date)[0]} />
+    if (key === 'date') return <div class="p-3">
+      <input id="q_start_date" type="date" name="q[start_date]" placeholder="Start date" value={list(values.start_date)[0]}
+        class="block w-full border border-secondary rounded-md bg-container py-2 pl-3 pr-3 focus:ring-gray-500 sm:text-sm" />
+      <input id="q_end_date" type="date" name="q[end_date]" placeholder="End date" value={list(values.end_date)[0]}
+        class="block w-full border border-secondary rounded-md bg-container py-2 pl-3 pr-3 focus:ring-gray-500 sm:text-sm mt-2" />
     </div>
     return <div class="space-y-3">
       <select class="form-field__input" name="q[amount_operator]" aria-label="Amount operator">
         {[['equal', 'Equal to'], ['greater', 'Greater than'], ['less', 'Less than']].map(([value, name]) =>
           <option value={value} selected={values.amount_operator === value}>{name}</option>)}
       </select>
-      <input id="q_amount" class="form-field__input" name="q[amount]" aria-label="Amount" placeholder="0" inputmode="decimal" value={list(values.amount)[0]} />
+      <input id="q_amount" class="form-field__input" name="q[amount]" aria-label="Amount" type="number" step="0.01" placeholder="0" inputmode="decimal" value={list(values.amount)[0]} />
     </div>
   }
   function clearLink(target: string, changed: string) {

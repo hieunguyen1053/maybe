@@ -1,4 +1,4 @@
-import { Money } from '../../../lib/money'
+import { Money, postgresMedian } from '../../../lib/money'
 import { rows } from '../application_record'
 import { incomeStatementEntries, type IncomeAmount, type IncomeClassification } from './totals'
 
@@ -24,11 +24,12 @@ export async function familyIncomeStats(db:D1Database) {
     cursor = entries.at(-1)!.id
   }
   function summarize(values:Map<string,IncomeAmount>) {
-    const ordered = [...values.values()].sort((a,b)=>a.comparedTo(b))
+    const ordered = [...values.values()]
     if (!ordered.length) return null
-    const middle = Math.floor(ordered.length/2)
-    const median = ordered.length%2 ? ordered[middle] : ordered[middle-1].plus(ordered[middle]).div(2)
-    return {median:median.abs(),average:ordered.reduce((sum,amount)=>sum.plus(amount),new Money(0)).div(ordered.length).abs()}
+    const median = postgresMedian(ordered)
+    if (!median) return null
+    const average = ordered.reduce((sum,amount)=>sum.plus(amount),new Money(0)).div(ordered.length)
+    return {median:median.abs(),average:average.abs()}
   }
   return {income:summarize(months.income),expense:summarize(months.expense)}
 }

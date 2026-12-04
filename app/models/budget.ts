@@ -1,6 +1,6 @@
 import { familyToday, first, InputError, rows, sql, today } from './application_record'
 import { monthValue } from './ledger'
-import { Money, optionalDecimal } from '../../lib/money'
+import { Money, optionalDecimal, postgresMedian } from '../../lib/money'
 import { familyIncomeStats } from './income_statement/family_stats'
 import { incomeStatementEntries } from './income_statement/totals'
 
@@ -118,10 +118,10 @@ export async function categoryBudgetEstimates(db:D1Database,categoryIds:string[]
   }
   const result=new Map<string,{median:string;average:string}>()
   for(const [category,months] of totals) {
-    const values=[...months.values()].sort((a,b)=>a.comparedTo(b))
+    const values=[...months.values()]
     if(!values.length) continue
-    const middle=Math.floor(values.length/2)
-    const median=values.length%2?values[middle]:values[middle-1].plus(values[middle]).div(2)
+    const median=postgresMedian(values)
+    if(!median) continue
     const average=values.reduce((sum,value)=>sum.plus(value),new Money(0)).div(values.length)
     result.set(category,{median:median.toFixed(),average:average.toFixed()})
   }

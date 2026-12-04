@@ -18,6 +18,7 @@ export async function enrich(env: Bindings, task: EnrichmentTask, data: Inferenc
   const field = categorize ? 'category_name' : 'business_name'
   const resultField = categorize ? 'categorizations' : 'merchants'
   const nullableString = { type: ['string', 'null'] }
+  const categoryName = { type: 'string', enum: [...data.candidates.map(({name})=>name),'null'] }
   const response = await client.responses.create({
     model: env.OPENAI_MODEL?.trim() || DEFAULT_OPENAI_MODEL,
     store: false,
@@ -38,7 +39,7 @@ export async function enrich(env: Bindings, task: EnrichmentTask, data: Inferenc
                 type: 'object', required: ['transaction_id', field, ...(!categorize ? ['business_url'] : [])], additionalProperties: false,
                 properties: {
                   transaction_id: { type: 'string', enum: data.entries.map(({id})=>id) },
-                  [field]: nullableString,
+                  [field]: categorize ? categoryName : nullableString,
                   ...(!categorize ? {business_url:nullableString} : {}),
                 },
               },
@@ -53,16 +54,18 @@ export async function enrich(env: Bindings, task: EnrichmentTask, data: Inferenc
   const items = parsed?.[resultField]
   if (!Array.isArray(items)) throw new Error('OpenAI trả kết quả không hợp lệ.')
   const ids = new Set(data.entries.map(({id})=>id))
-  return items.map((item)=>{
+  const seen = new Set<string>()
+  return items.flatMap((item)=>{
     const id = item?.transaction_id
-    if (typeof id !== 'string' || !ids.delete(id)) throw new Error('OpenAI trả kết quả không hợp lệ.')
-    const value = inferenceValue(item[field],120)
-    return categorize ? {id,value} : {id,value,website:inferenceValue(item.business_url,253)}
+    if (typeof id !== 'string' || !ids.has(id) || seen.has(id)) return []
+    seen.add(id)
+    const value = inferenceValue(item[field])
+    return [categorize ? {id,value} : {id,value,website:inferenceValue(item.business_url)}]
   })
 }
 
-function inferenceValue(value:unknown,limit:number) {
+function inferenceValue(value:unknown) {
   if (value===null || value==='null') return null
-  if (typeof value!=='string'||value.trim().length>limit) throw new Error('OpenAI trả kết quả không hợp lệ.')
-  return value.trim() || null
+  if (typeof value!=='string') throw new Error('OpenAI trả kết quả không hợp lệ.')
+  return value.trim()?value:null
 }

@@ -1,4 +1,4 @@
-import { Dialog, Icon } from '../../components/DS/buttonish'
+import { Buttonish, Dialog, Icon } from '../../components/DS/buttonish'
 import { accountables } from '../../models/account/accountable'
 import type { Category } from '../../models/ledger'
 import type { TransferLeg } from '../../models/transfer'
@@ -21,7 +21,7 @@ function TransferLegDetails({ entry, direction, locale }: { entry: TransferLeg; 
       <dd class="font-medium">{displayLongDate(entry.date,locale)}</dd></dl>
     <dl class="flex items-center gap-2 justify-between"><dt class="text-secondary">Amount</dt>
       <dd class={incoming ? 'font-medium text-green-500' : 'font-medium text-red-500'}>
-        {incoming ? '+' : ''}{formatMoney(amount.isZero() ? '0' : amount.negated(), entry.currency)}</dd></dl>
+        {incoming ? '+' : ''}{formatMoney(amount.isZero() ? '0' : amount.negated(), entry.currency,{locale})}</dd></dl>
   </div>
 }
 
@@ -33,7 +33,7 @@ export function TransferDrawer({ id, inflow, outflow, notes, categories, locale,
   const subtitle = `${inflow.account_classification === 'liability' ? 'Payment' : 'Transfer'} to ${inflow.account_name}`
   const header = <div class="space-y-1">
     <div class="flex items-center gap-4"><h3 class="font-medium">
-      <span class="text-2xl">{formatMoney(new Money(inflow.amount).abs(),inflow.currency)}</span>{' '}
+      <span class="text-2xl">{formatMoney(new Money(inflow.amount).abs(),inflow.currency,{locale})}</span>{' '}
       <span class="text-lg text-secondary">{inflow.currency}</span></h3><Icon name="arrow-right-left" size="sm" /></div>
     <span class="text-sm text-secondary">{subtitle}</span>
   </div>
@@ -46,6 +46,9 @@ export function TransferDrawer({ id, inflow, outflow, notes, categories, locale,
           <TransferLegDetails entry={outflow} direction="From" locale={locale} />
           <hr class="border-tertiary my-2" />
           <TransferLegDetails entry={inflow} direction="To" locale={locale} />
+          <div class="flex justify-end">
+            <Buttonish href={`${action}/accounts/edit`} frame="modal" variant="outline">Change accounts</Buttonish>
+          </div>
         </section>
       </details>
       <details open={error?true:undefined}><summary class={summaryClass}>Details</summary>

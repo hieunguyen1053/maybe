@@ -5,7 +5,7 @@ export type OAuthApplication = { id:string; name:string; redirect_uri:string; sc
 
 export function ApplicationsIndex({ applications }: { applications:OAuthApplication[] }) {
   return <>
-    <Heading title="OAuth applications"><Buttonish href="/oauth/applications/new">New application</Buttonish></Heading>
+    <Heading title="Your applications"><Buttonish href="/oauth/applications/new">New Application</Buttonish></Heading>
     <Panel>{applications.length ? <div class="overflow-x-auto"><table class="table">
       <thead><tr><th>Name</th><th>Redirect URI</th><th>Confidential</th><th>Actions</th></tr></thead>
       <tbody>{applications.map((application)=><tr>

@@ -27,13 +27,13 @@ function CalendarArrow({ href, label, icon }: { href?: string; label: string; ic
     : <span class="flex size-9 items-center justify-center opacity-50" aria-hidden="true"><Icon name={icon} /></span>
 }
 
-function Amounts({ totals, prominent = false }: { totals: Totals; prominent?: boolean }) {
+function Amounts({ totals, prominent = false,locale='en' }: { totals: Totals; prominent?: boolean;locale?:string }) {
   return <div class={prominent ? 'space-y-1 text-sm' : 'mt-1 space-y-0.5 text-[11px]'}>
     {([
       ['Income', totals.income, 'text-green-700 theme-dark:text-green-400'],
       ['Expenses', totals.expenses, 'text-red-700 theme-dark:text-red-400'],
     ] as const).map(([label, amount, color]) => {
-      const value = formatMoney(amount, totals.currency)
+      const value = formatMoney(amount, totals.currency,{locale})
       return <div class={prominent ? 'flex items-baseline justify-between gap-1' : undefined} title={prominent ? `${label} ${value}` : value}>
         <span class={prominent ? 'truncate text-secondary' : 'sr-only'}>{label}</span>
         <span class={`block font-medium tabular-nums ${prominent ? 'min-w-0 break-all text-right' : 'whitespace-nowrap'} ${
@@ -43,9 +43,9 @@ function Amounts({ totals, prominent = false }: { totals: Totals; prominent?: bo
   </div>
 }
 
-function calendarMinimumWidth(empty: Totals, dailyTotals: Results['dailyTotals']) {
+function calendarMinimumWidth(empty: Totals, dailyTotals: Results['dailyTotals'],locale='en') {
   const amounts = [empty, ...(dailyTotals?.values() ?? [])].flatMap(({ income, expenses, currency }) =>
-    [formatMoney(income, currency), formatMoney(expenses, currency)])
+    [formatMoney(income, currency,{locale}), formatMoney(expenses, currency,{locale})])
   const longest = Math.max(...amounts.map((amount) => [...amount].length))
   // Reserve room for fallback currency glyphs and the padding and borders of all seven cells.
   return `max(30rem, calc(${(longest + 2) * weekdays.length}ch + 6rem))`
@@ -69,7 +69,7 @@ export function TransactionsCalendar({ calendar, state, currency, dailyTotals, l
     </div>
     <div class="relative min-w-0 overflow-x-auto rounded-xl border border-secondary" tabindex={0} role="region" aria-label="Monthly calendar">
       <table class="w-full table-fixed border-separate border-spacing-0 font-mono text-[11px]" aria-labelledby="transaction-calendar-month"
-        style={{ minWidth: calendarMinimumWidth(empty, dailyTotals) }}>
+        style={{ minWidth: calendarMinimumWidth(empty, dailyTotals,locale) }}>
         <thead class="bg-container-inset font-sans text-secondary">
           <tr>{weekdays.map((weekday) => <th scope="col" class="px-2 py-2 text-left text-xs">{weekday}</th>)}</tr>
         </thead>
@@ -84,7 +84,7 @@ export function TransactionsCalendar({ calendar, state, currency, dailyTotals, l
                 <span class="sr-only">{date === today && 'Today, '}{displayLongDate(date,locale)}</span>
                 <span aria-hidden="true">{Number(date.slice(-2))}</span>
               </time>
-              <Amounts totals={dailyTotals?.get(date) ?? empty} />
+              <Amounts totals={dailyTotals?.get(date) ?? empty} locale={locale} />
             </a> : <div class="h-20 bg-container-inset" />}
           </td>
         })}</tr>)}</tbody>
@@ -101,7 +101,7 @@ export function TransactionCalendarDayPanel({ day, state, results, locale }: { d
   return <aside id={transactionCalendarDayId} aria-labelledby={dayTitleId} data-ledger-updates-panel="true"
     class="@container/day-panel min-w-0 scroll-mt-3 px-3 pb-5 md:min-h-0 md:overflow-y-auto md:border-l md:border-secondary md:bg-container md:py-4">
     <TransactionDayGroup date={day} entries={entries} compact titleId={dayTitleId} locale={locale}>
-      <div class="border-b border-secondary px-3 py-2"><Amounts totals={dailyTotals?.get(day) ?? emptyTotals(totals.currency)} prominent /></div>
+      <div class="border-b border-secondary px-3 py-2"><Amounts totals={dailyTotals?.get(day) ?? emptyTotals(totals.currency)} prominent locale={locale} /></div>
       {entries.length ? <TransactionTableHeader compact />
         : <p class="p-3 text-sm text-secondary">No transactions for this day</p>}
     </TransactionDayGroup>

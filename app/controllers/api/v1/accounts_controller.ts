@@ -15,7 +15,7 @@ accountsApi.get('/api/v1/accounts',async(c)=>{
   const count = (await first<{count:number}>(db,`SELECT COUNT(*) AS count ${source}`,family))?.count ?? 0
   const page = Math.min(requestedPage,pagination(requestedPage,perPage,count).total_pages)
   const accounts = await rows<Pick<Account,'id'|'name'|'currency'|'type'|'classification'|'opening_balance'>>(db,
-    `SELECT id,name,currency,type,classification,opening_balance ${source} ORDER BY name,id LIMIT ? OFFSET ?`,family,perPage,(page-1)*perPage)
+    `SELECT id,name,currency,type,classification,opening_balance ${source} ORDER BY name LIMIT ? OFFSET ?`,family,perPage,(page-1)*perPage)
   const report = accounts.length ? await c.env.COMPUTE.getByName('report').report() : null
   const balances = new Map(report?.accounts.map(({id,balance})=>[id,balance]))
   return c.json({accounts:accounts.map(({id,name,currency,type,classification,opening_balance})=>({

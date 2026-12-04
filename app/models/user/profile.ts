@@ -75,7 +75,7 @@ export async function updateUserProfile(db:D1Database,user:User,fields:Fields,fa
     if (household.some(([field])=>['currency','timezone','locale'].includes(field))) statements.push(touchLedger(db))
   }
   const removePhoto = fields.delete_profile_image==='1'||fields.delete_profile_image===true
-  if (avatar) statements.push(saveAvatar(db,user.id,avatar))
+  if (avatar) statements.push(...saveAvatar(db,user.id,avatar))
   else if (removePhoto) statements.push(sql(db,'DELETE FROM avatars WHERE user_id=?',user.id))
   if (statements.length) await db.batch(statements)
   return changedProfile || household.length>0 || typeof period==='string' || removePhoto || Boolean(avatar||onboarding)

@@ -8,7 +8,8 @@ import { createApiKey, decryptApiKeyDisplay, digest, revoke } from '../concerns/
 
 export const apiKeyRoutes = new Hono<Environment>()
 const path = '/settings/api_key'
-const activeId = (db:D1Database,userId:string)=>first<{id:string}>(db,'SELECT id FROM api_keys WHERE user_id=? AND revoked_at IS NULL',userId)
+const activeId = (db:D1Database,userId:string)=>first<{id:string}>(db,`SELECT id FROM api_keys WHERE user_id=? AND revoked_at IS NULL
+  AND (expires_at IS NULL OR julianday(expires_at)>julianday('now')) ORDER BY id LIMIT 1`,userId)
 
 apiKeyRoutes.get(path+'/new',async(c)=>{
   const active = await activeId(c.env.DB,c.get('user').id)
@@ -23,8 +24,10 @@ apiKeyRoutes.post(path,async(c)=>{
   const scope = data['api_key[scopes]']??data['api_key[scope]']??data.scope
   try {
     const {token,tokenDigest,sealed} = await createApiKey(c.env,user,{name,scope})
-    if (!sealed) await sql(c.env.DB,`UPDATE sessions SET settings=json_set(settings,'$.api_key_flash',?) WHERE digest=? AND user_id=?
-      AND EXISTS(SELECT 1 FROM api_keys WHERE digest=? AND revoked_at IS NULL)`,token,c.get('sessionDigest'),user.id,tokenDigest).run()
+    if (!sealed) await sql(c.env.DB,`UPDATE sessions SET settings=json_set(settings,'$.api_key_flash',?,'$.api_key_flash_user_id',?) WHERE digest=?
+      AND EXISTS(SELECT 1 FROM api_keys WHERE digest=? AND user_id=? AND revoked_at IS NULL
+        AND (expires_at IS NULL OR julianday(expires_at)>julianday('now')) AND source='web')`,
+      token,user.id,c.get('sessionDigest'),tokenDigest,user.id).run()
   } catch (error) {
     if (!(error instanceof InputError)||error.status!==422) throw error
     const active = await activeId(c.env.DB,user.id)
@@ -41,15 +44,17 @@ apiKeyRoutes.get(path,async(c)=>{
   const [[keys,flash],timeZone] = await Promise.all([
     db.batch([
       sql(db,`SELECT name,scope,created_at,last_used_at,digest,display_ciphertext,display_iv FROM api_keys
-        WHERE user_id=? AND revoked_at IS NULL`,user.id),
-      sql(db,"SELECT json_extract(settings,'$.api_key_flash') AS token FROM sessions WHERE digest=? AND user_id=?",session,user.id),
-      sql(db,`UPDATE sessions SET settings=json_remove(settings,'$.api_key_flash') WHERE digest=? AND user_id=?
-        AND json_extract(settings,'$.api_key_flash') IS NOT NULL`,session,user.id),
+        WHERE user_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR julianday(expires_at)>julianday('now')) ORDER BY id`,user.id),
+      sql(db,"SELECT json_extract(settings,'$.api_key_flash') AS token,json_extract(settings,'$.api_key_flash_user_id') AS flash_user_id FROM sessions WHERE digest=?",session),
+      sql(db,`UPDATE sessions SET settings=json_remove(settings,'$.api_key_flash','$.api_key_flash_user_id') WHERE digest=?
+        AND json_extract(settings,'$.api_key_flash') IS NOT NULL`,session),
     ]),
     familyTimeZone(db),
   ])
   const active = keys.results[0] as (ActiveKey & {digest:string;display_ciphertext:string|null;display_iv:string|null})|undefined
-  const oneTime = (flash.results[0] as {token?:unknown}|undefined)?.token
+  const flashValue = flash.results[0] as {token?:unknown;flash_user_id?:unknown}|undefined
+  const oneTime = typeof flashValue?.token==='string'&&
+    (flashValue.flash_user_id===undefined||flashValue.flash_user_id===null||flashValue.flash_user_id===user.id)?flashValue.token:undefined
   const token = !active?null:typeof oneTime==='string'&&await digest(oneTime)===active.digest?oneTime:
     await decryptApiKeyDisplay(c.env,active.display_ciphertext,active.display_iv)
   return render(c,'API Key',<ApiKeySettings active={active} token={token} timeZone={timeZone} requestOrigin={new URL(c.req.url).origin} />)

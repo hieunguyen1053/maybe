@@ -5,8 +5,8 @@ import type { AccountBalance } from '../../services/finance_compute'
 import { formatMoney } from '../../../lib/money'
 import { AccountLogo } from './_logo'
 
-export function AccountRow({account,editPath,color,syncing}:{
-  account:AccountBalance; editPath:string; color:string; syncing:boolean
+export function AccountRow({account,editPath,color,syncing,locale}:{
+  account:AccountBalance; editPath:string; color:string; syncing:boolean;locale?:string
 }) {
   const path = `/accounts/${account.id}`
   const deleting = account.status==='pending_deletion'
@@ -29,7 +29,7 @@ export function AccountRow({account,editPath,color,syncing}:{
     <div class="flex items-center gap-8">
       {!draft && (syncing
         ? <div role="status" aria-label="Syncing balance" class="w-16 h-6 bg-loader rounded-full animate-pulse" />
-        : <p class={`text-sm font-medium ${textColor}`}>{formatMoney(account.balance,account.currency)}</p>)}
+        : <p class={`text-sm font-medium ${textColor}`}>{formatMoney(account.balance,account.currency,{locale})}</p>)}
       {draft && <Buttonish href={editPath} variant="outline" frame="modal">Complete setup</Buttonish>}
       {(active || account.status==='disabled') && <form action={path+'/toggle_active'} method="post" data-turbo-frame="_top" data-controller="auto-submit-form">
         <input type="hidden" name="_method" value="patch" />

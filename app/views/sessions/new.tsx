@@ -1,7 +1,7 @@
 import { Brand, Document, Notice } from '../layouts/application'
 import { Footer } from '../layouts/shared/_footer'
 
-export function Login({ message, next, nonce }: { message?: string; next?: string; nonce?: string }) {
+export function Login({ message, notice, next, nonce }: { message?: string; notice?: string; next?: string; nonce?: string }) {
   return <Document title="Sign in to your account" nonce={nonce}>
     <div class="flex flex-col h-full"><div class="flex flex-col h-full px-6 py-12 bg-surface">
       <div class="grow flex flex-col justify-center">
@@ -10,6 +10,7 @@ export function Login({ message, next, nonce }: { message?: string; next?: strin
           <div class="space-y-2"><h2 class="text-3xl font-medium text-primary text-center">Sign in to your account</h2></div>
         </div>
         <div class="mt-0 md:mt-8 sm:mx-auto sm:w-full sm:max-w-lg">
+          <Notice message={notice} />
           <Notice message={message} error />
           <form action="/sessions" method="post" class="space-y-4" data-turbo="false">
             {next && <input type="hidden" name="next" value={next} />}

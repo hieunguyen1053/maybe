@@ -3,7 +3,7 @@ import { env as workerEnv, exports as workerExports } from 'cloudflare:workers'
 import { applyD1Migrations } from 'cloudflare:test'
 import { beforeAll, expect, test } from 'vitest'
 import type { Bindings } from '../../config/worker_types'
-import { familyToday, first, sql } from '../../app/models/application_record'
+import { familyToday, first, sql, touchLedger } from '../../app/models/application_record'
 import { saveAccount, saveLabel, saveTransaction } from '../../app/models/ledger'
 
 const env = workerEnv as unknown as Bindings & {TEST_MIGRATIONS:Parameters<typeof applyD1Migrations>[1]}
@@ -91,4 +91,21 @@ test('replaces the inline category menu and shows the rule prompt without naviga
   expect(await first(db,'SELECT category_id,category_locked FROM entries WHERE id=?',id)).toEqual({category_id:wanted,category_locked:1})
   const dismissed = await request('/users/transaction-owner/rule_prompt_settings','PATCH',{'user[rule_prompt_dismissed_at]':new Date().toISOString()},{Accept:stream})
   expect(await dismissed.text()).toContain('action="update" target="cta"')
+})
+
+test('orders transaction drawer categories alphabetically across classifications like Rails',async()=>{
+  const db=env.DB
+  const income=await saveLabel(db,'categories',{name:'Alpha income drawer choice',classification:'income'})
+  const expense=await saveLabel(db,'categories',{name:'Zulu expense drawer choice',classification:'expense'})
+  const entry=await saveTransaction(db,{name:'Alphabetic category drawer',account_id:account,date:day,amount:'1000'})
+  try {
+    const response=await request(`/transactions/${entry}`,'GET',undefined,{'Turbo-Frame':'drawer'})
+    expect(response.status).toBe(200)
+    const markup=await response.text()
+    const select=markup.match(/<select[^>]*name="entry\[entryable_attributes\]\[category_id\]"[\s\S]*?<\/select>/)?.[0]
+    expect(select).toBeDefined()
+    expect(select!.indexOf(`value="${income}"`)).toBeLessThan(select!.indexOf(`value="${expense}"`))
+  } finally {
+    await db.batch([sql(db,'DELETE FROM entries WHERE id=?',entry),sql(db,'DELETE FROM categories WHERE id IN (?,?)',income,expense),touchLedger(db)])
+  }
 })

@@ -3,7 +3,7 @@ import type { SyncVisibility } from '../../models/sync'
 import type { AccountBalance } from '../../services/finance_compute'
 import { AccountGroups } from './index/_account_groups'
 
-export function AccountsIndex({accounts,syncing}:{accounts:AccountBalance[];syncing:SyncVisibility}) {
+export function AccountsIndex({accounts,syncing,locale}:{accounts:AccountBalance[];syncing:SyncVisibility;locale?:string}) {
   return <>
     <header class="flex justify-between items-center text-primary font-medium">
       <h1 class="text-xl">Accounts</h1>
@@ -21,7 +21,7 @@ export function AccountsIndex({accounts,syncing}:{accounts:AccountBalance[];sync
           <span class="flex items-center justify-center h-8 w-8 rounded-full bg-black/5"><Icon name="folder-pen" /></span>
           <span class="mr-auto text-sm font-medium text-primary">Other accounts</span>
         </summary>
-        <AccountGroups accounts={accounts} syncing={syncing.accountIds} />
+        <AccountGroups accounts={accounts} syncing={syncing.accountIds} locale={locale} />
       </details>
     </div> : <div class="flex justify-center items-center h-[800px] text-sm">
       <div class="text-center flex flex-col items-center max-w-[300px]">

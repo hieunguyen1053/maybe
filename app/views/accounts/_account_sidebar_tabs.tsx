@@ -6,8 +6,8 @@ import { accountSubtypeLabel } from '../../helpers/accounts_helper'
 import { formatMoney, Money } from '../../../lib/money'
 import { AccountLogo } from './_logo'
 
-export function AccountSidebarTabs({ accounts, currency, path, mobile = false, tab = 'all', syncing }: {
-  accounts: AccountBalance[]; currency: string; path: string; mobile?: boolean; tab?: string; syncing?:ReadonlySet<string>
+export function AccountSidebarTabs({ accounts, currency, path, mobile = false, tab = 'all', syncing,locale }: {
+  accounts: AccountBalance[]; currency: string; path: string; mobile?: boolean; tab?: string; syncing?:ReadonlySet<string>;locale?:string
 }) {
   const options = [
     { id: 'asset', name: 'Assets', add: 'New asset' }, { id: 'liability', name: 'Debts', add: 'New debt' }, { id: 'all', name: 'All', add: 'New account' },
@@ -28,7 +28,7 @@ export function AccountSidebarTabs({ accounts, currency, path, mobile = false, t
               <div class="flex items-center gap-3"><span class="group-open:rotate-90"><Icon name="chevron-right" /></span>
                 <span class={`text-sm text-primary font-medium${groupSyncing?' animate-pulse':''}`}>{kind.group}</span></div>
               <div class="ml-auto text-right grow">
-                <p class="text-sm font-medium text-primary">{formatMoney(total, currency)}</p>
+                <p class="text-sm font-medium text-primary">{formatMoney(total, currency,{locale})}</p>
                 <TurboFrame id={`${kind.type}_sparkline`} source={`/accountable_sparklines/${kind.type}`} loading="lazy" refresh="morph"><div class="h-4"></div></TurboFrame>
               </div>
             </summary>
@@ -38,7 +38,7 @@ export function AccountSidebarTabs({ accounts, currency, path, mobile = false, t
               <div class="min-w-0 grow"><div class="flex items-center gap-2 mb-0.5">
                 <p class={`text-sm text-primary font-medium truncate${syncing?.has(account.id)?' animate-pulse':''}`}>{account.name}</p></div>
                 <p class="text-sm text-secondary truncate">{accountSubtypeLabel(account,'short')}</p></div>
-              <div class="ml-auto text-right grow h-10"><p class="text-sm font-medium text-primary whitespace-nowrap">{formatMoney(account.balance, account.currency)}</p>
+              <div class="ml-auto text-right grow h-10"><p class="text-sm font-medium text-primary whitespace-nowrap">{formatMoney(account.balance, account.currency,{locale})}</p>
                 <TurboFrame id={`sparkline_account_${account.id}`} source={`/accounts/${account.id}/sparkline`} loading="lazy" refresh="morph"><div class="h-4"></div></TurboFrame>
               </div>
             </a>)}</div>

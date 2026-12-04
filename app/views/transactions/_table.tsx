@@ -64,7 +64,7 @@ export function TransactionDayGroup({ date, entries, compact = false, titleId, c
   date: string; entries: TransactionListItem[]; compact?: boolean; titleId?: string; children?: Child; locale?:string
 }) {
   const heading = displayLongDate(date,locale)
-  const rows = entries.map((entry) => <TransactionRow entry={entry} compact={compact} />)
+  const rows = entries.map((entry) => <TransactionRow entry={entry} compact={compact} locale={locale} />)
   return <div id={compact ? undefined : `entry-group-${date}`} class="rounded-xl bg-container-inset p-1"
     data-bulk-select-target={compact ? undefined : 'group'}>
     <div class={`flex items-center justify-between py-2 text-xs font-medium text-secondary ${compact ? 'px-3' : 'px-4'}`}>
@@ -73,7 +73,7 @@ export function TransactionDayGroup({ date, entries, compact = false, titleId, c
           class="checkbox checkbox--light" aria-label={`Select ${heading}`} />}
         <h3 id={titleId} class="space-x-1.5 uppercase"><span>{heading}</span><span>·</span><span>{entries.length}</span></h3>
       </div>
-      {!compact && <div id={`entry-group-${date}-totals`}>{entryTotalsByCurrency(entries)}</div>}
+      {!compact && <div id={`entry-group-${date}-totals`}>{entryTotalsByCurrency(entries,locale)}</div>}
     </div>
     <div class={`rounded-xl bg-container shadow-border-xs ${compact ? 'overflow-hidden' : rowDividers}`}>
       {children}
@@ -98,7 +98,7 @@ export function OneTimeMarker({entry}:{entry:TransactionListItem}) {
   return <span class="flex shrink-0 items-center text-orange-500" title={label} aria-label={label}><Icon name="asterisk" size="sm" color="current" /></span>
 }
 
-export function TransactionRow({ entry, compact = false }: { entry: TransactionListItem; compact?: boolean }) {
+export function TransactionRow({ entry, compact = false,locale='en' }: { entry: TransactionListItem; compact?: boolean;locale?:string }) {
   const amount = new Money(entry.amount)
   const category = entry.category_name ?? (entry.transfer_id ? 'Transfer' : 'Uncategorized')
   const drawer = entryUrl(entry)
@@ -129,7 +129,7 @@ export function TransactionRow({ entry, compact = false }: { entry: TransactionL
     </div>
     <div class={`text-right font-medium tabular-nums ${compact ? 'break-all' : 'col-span-5 md:col-span-2 whitespace-nowrap'} ${
       entry.amount.startsWith('-') ? 'text-green-600' : ''}`}>
-      {transfer ? '+/- ' + formatMoney(amount.abs(), entry.currency) : formatMoney(amount.negated(), entry.currency)}</div>
+      {transfer ? '+/- ' + formatMoney(amount.abs(), entry.currency,{locale}) : formatMoney(amount.negated(), entry.currency,{locale})}</div>
   </>
   if (compact) return <a href={drawer} data-turbo-frame="drawer"
     class={`${compactColumns} group items-center px-3 py-2 text-sm hover:bg-surface-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-500`}>{row}</a>

@@ -270,12 +270,18 @@ describe('iFinance in the Workers runtime', () => {
       const response=await form('/transactions',{'entry[account_id]':account,'entry[name]':'   ',
         'entry[date]':today(),'entry[amount]':'1200','entry[currency]':'VND','entry[nature]':'outflow'},owner)
       expect(response.status).toBe(422)
-      expect(await response.text()).toContain("Name can't be blank")
+      const blankNameMarkup=await response.text()
+      expect(blankNameMarkup.replaceAll('&#39;',"'")).toContain("Name can't be blank")
 
       const missingDate=await form('/transactions',{'entry[account_id]':account,'entry[name]':'Missing date',
         'entry[amount]':'1200','entry[currency]':'VND','entry[nature]':'outflow'},owner)
       expect(missingDate.status).toBe(422)
-      expect(await missingDate.text()).toContain("Date can't be blank")
+      expect((await missingDate.text()).replaceAll('&#39;',"'")).toContain("Date can't be blank")
+
+      const missingAmount=await form('/transactions',{'entry[account_id]':account,'entry[name]':'Missing amount',
+        'entry[date]':today(),'entry[currency]':'VND','entry[nature]':'outflow'},owner)
+      expect(missingAmount.status).toBe(422)
+      expect((await missingAmount.text()).replaceAll('&#39;',"'")).toContain("Amount can't be blank")
     } finally {
       await sql(env.DB,'DELETE FROM accounts WHERE id=?',account).run()
       await touchLedger(env.DB)
@@ -289,6 +295,7 @@ describe('iFinance in the Workers runtime', () => {
     const source = await saveAccount(db, { name:'Source wallet', type:'depository', currency:'VND' })
     const destination = await saveAccount(db, { name:'Destination wallet', type:'depository', currency:'VND', opening_balance:'200000' })
     const category = await saveLabel(db, 'categories', { name:'Account change expense', classification:'expense' })
+    const merchant = await saveLabel(db, 'merchants', { name:'Account change merchant' })
     const tag = await saveLabel(db, 'tags', { name:'Account change tag' })
     const name = 'Account change grocery payment'
     const amount = '137563'
@@ -297,7 +304,7 @@ describe('iFinance in the Workers runtime', () => {
 
     try {
       const entry = await saveTransaction(db, { account_id:source, name, currency:'VND', amount, date:day,
-        category_id:category, tag_ids:[tag], transaction_kind:'one_time' })
+        category_id:category, merchant_id:merchant, tag_ids:[tag], transaction_kind:'one_time', excluded:true })
       await sql(db, 'UPDATE entries SET notes=? WHERE id=?', '  Keep original spacing  ', entry).run()
       await saveTransaction(db, { account_id:source, name:'Same amount inflow', currency:'VND', amount:`-${amount}`, date:day })
       const original = await first<Record<string, unknown>>(db, 'SELECT * FROM entries WHERE id=?', entry)
@@ -336,7 +343,8 @@ describe('iFinance in the Workers runtime', () => {
       expect(after.accounts.find(({ id }) => id === destination)?.balance).toBe('62437')
     } finally {
       await db.batch([sql(db, 'DELETE FROM accounts WHERE id IN (?,?)', source, destination),
-        sql(db, 'DELETE FROM categories WHERE id=?', category), sql(db, 'DELETE FROM tags WHERE id=?', tag), touchLedger(db)])
+        sql(db, 'DELETE FROM categories WHERE id=?', category), sql(db, 'DELETE FROM merchants WHERE id=?', merchant),
+        sql(db, 'DELETE FROM tags WHERE id=?', tag), touchLedger(db)])
     }
   })
 
@@ -353,6 +361,7 @@ describe('iFinance in the Workers runtime', () => {
     const stream = 'text/vnd.turbo-stream.html'
 
     try {
+      const otherEntry = await saveTransaction(db, { account_id:otherHousehold, name:'Account change outside household', amount:'50', date:day })
       await db.batch([
         sql(db, "UPDATE accounts SET status='disabled',active=0 WHERE id=?", disabled),
         sql(db, "UPDATE accounts SET family_id='another-family' WHERE id=?", otherHousehold),
@@ -364,6 +373,7 @@ describe('iFinance in the Workers runtime', () => {
       const submit = (account_id: string) => app.fetch(host + path, { method:'POST', redirect:'manual',
         headers:{ Cookie:owner, Origin:host, Accept:`${stream}, text/html` },
         body:new URLSearchParams({ current_account_id:source, account_id }) })
+      const revision = (await first<{ revision:number }>(db, 'SELECT revision FROM ledger_revision WHERE id=1'))!.revision
 
       for (const unavailable of [source, foreignCurrency, disabled, otherHousehold]) {
         expect(markup).not.toContain(`<option value="${unavailable}"`)
@@ -372,8 +382,11 @@ describe('iFinance in the Workers runtime', () => {
         expect(rejected.headers.get('Content-Type')).toContain(stream)
         expect(await rejected.text()).toContain('Choose another active VND account.')
       }
+      expect((await web(`/transactions/${otherEntry}/account/edit`, owner)).status).toBe(404)
+      expect((await form(`/transactions/${otherEntry}/account`, { current_account_id:otherHousehold, account_id:firstTarget }, owner)).status).toBe(404)
       expect((await form(`/transactions/${entry}`, { _method:'patch', account_id:firstTarget }, owner)).status).toBe(422)
       expect(await first(db, 'SELECT account_id FROM entries WHERE id=?', entry)).toEqual({ account_id:source })
+      expect(await first(db, 'SELECT revision FROM ledger_revision WHERE id=1')).toEqual({ revision })
 
       const attempts = await Promise.all([submit(firstTarget), submit(secondTarget)])
       expect(attempts.map(({ status }) => status).sort()).toEqual([303, 409])
@@ -383,12 +396,13 @@ describe('iFinance in the Workers runtime', () => {
       expect(staleMarkup).toContain('action="replace" target="modal"')
       expect(staleMarkup).toContain(`name="current_account_id" value="${movedTo}"`)
       expect(await first(db, 'SELECT account_id FROM entries WHERE id=?', entry)).toEqual({ account_id:movedTo })
+      expect(await first(db, 'SELECT revision FROM ledger_revision WHERE id=1')).toEqual({ revision:revision + 1 })
 
       const transfer = await saveTransfer(db, { from_account_id:source, to_account_id:firstTarget, amount:'69154', date:day })
       const leg = (await first<{ outflow_entry_id: string }>(db, 'SELECT outflow_entry_id FROM transfers WHERE id=?', transfer))!.outflow_entry_id
       const linked = await form(`/transactions/${leg}/account`, { current_account_id:source, account_id:secondTarget }, owner)
       expect(linked.status).toBe(409)
-      expect(await linked.text()).toContain('Remove the transfer before changing its account.')
+      expect(await linked.text()).toContain('Use Change accounts on the transfer.')
       expect(await first(db, 'SELECT account_id,transfer_id FROM entries WHERE id=?', leg)).toEqual({ account_id:source, transfer_id:transfer })
     } finally {
       await db.batch([sql(db, 'DELETE FROM transfers WHERE outflow_entry_id IN (SELECT id FROM entries WHERE account_id=?)', source),
@@ -426,7 +440,6 @@ describe('iFinance in the Workers runtime', () => {
       expect(firstPage.status).toBe(200)
       const markup = await firstPage.text()
       expect(markup).toContain(`<turbo-frame id="${frame}">`)
-      expect(markup).toMatch(/id="entries-search"[^>]*data-turbo-action="replace"/)
       expect(markup).toContain('Delete Entry?')
       expect(markup).toContain('aria-label="Rows per page"')
       expect(markup).toContain(`href="/valuations/${valuation}" data-turbo-frame="drawer"`)
@@ -936,7 +949,11 @@ describe('iFinance in the Workers runtime', () => {
     expect((await web('/api/v1/chats')).status).toBe(404)
     expect((await web('/chats')).status).toBe(404)
     expect((await web('/registration/new')).status).toBe(404)
-    expect((await form('/settings/members', { name: 'A', email: 'a@test.local', password: 'initial-pass' })).status).toBe(303)
+    const tooLongPassword='p'.repeat(73)
+    const boundaryPassword='r'.repeat(72)
+    const longMember=await form('/settings/members', { name:'Long password',email:'long-pass@test.local',password:tooLongPassword },owner)
+    expect(longMember.status).toBe(422)
+    expect(await longMember.text()).toContain('Password is too long')
     expect((await form('/settings/members', { name: 'Thành viên', email: 'member@test.local', password: 'initial-pass' }, owner)).status).toBe(303)
     expect((await form('/settings/members', { name: 'Thành viên 2', email: 'member2@test.local', password: 'other-password' }, owner)).status).toBe(303)
     const member = await cookie('member@test.local', 'initial-pass')
@@ -947,6 +964,10 @@ describe('iFinance in the Workers runtime', () => {
     expect((await form('/settings/preferences',{date_format:'%d/%m/%Y',theme:'dark',default_period:'current_month'},owner)).status).toBe(303)
     expect(await first(env.DB,'SELECT date_format FROM family_preferences WHERE id=1')).toEqual({date_format:'%d/%m/%Y'})
     await form('/settings/preferences',{date_format:'%m-%d-%Y'},owner)
+    const longChange=await form('/password',{'user[password_challenge]':'initial-pass','user[password]':tooLongPassword,
+      'user[password_confirmation]':tooLongPassword},member)
+    expect(longChange.status).toBe(422)
+    expect(await longChange.text()).toContain('Password is too long')
     expect((await form('/password', { 'user[password_challenge]': 'initial-pass', 'user[password]': 'changed-pass',
       'user[password_confirmation]': 'changed-pass' }, member)).status).toBe(303)
     expect((await form('/sessions', { email: 'member@test.local', password: 'initial-pass' })).status).toBe(401)
@@ -961,7 +982,12 @@ describe('iFinance in the Workers runtime', () => {
       email: 'member@test.local', password: 'rails-pass', device: { device_id: device.device_id },
     })
     expect(incompleteMobile.status).toBe(400)
-    const mobile = await json('/api/v1/auth/login', { email: 'member@test.local', password: 'rails-pass', device })
+    const mobile = await form('/api/v1/auth/login', {
+      email: 'member@test.local', password: 'rails-pass',
+      'device[device_id]': device.device_id, 'device[device_name]': device.device_name,
+      'device[device_type]': device.device_type, 'device[os_version]': device.os_version,
+      'device[app_version]': device.app_version,
+    })
     expect(mobile.status).toBe(200)
     let tokens = await mobile.json<{ access_token: string; refresh_token: string; expires_in:number }>()
     expect(tokens.expires_in).toBe(2592000)
@@ -986,8 +1012,12 @@ describe('iFinance in the Workers runtime', () => {
     expect(tokens.expires_in).toBe(2592000)
     expect((await app.fetch(host + '/api/v1/accounts', { headers: { Authorization: 'Bearer ' + tokens.access_token } })).status).toBe(200)
     const memberRow = await first<{ id: string }>(env.DB, "SELECT id FROM users WHERE email='member@test.local'")
+    const oversizedReset=await app.fetch(host+`/users/${memberRow!.id}/reset`,{method:'POST',redirect:'manual',
+      headers:{Origin:host,Cookie:owner,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({password:tooLongPassword})})
+    expect(oversizedReset.status).toBe(422)
+    expect(await oversizedReset.text()).toContain('Password is too long')
     const reset=await app.fetch(host+`/users/${memberRow!.id}/reset`,{method:'DELETE',redirect:'manual',
-      headers:{Origin:host,Cookie:owner,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({password:'reset-pass'})})
+      headers:{Origin:host,Cookie:owner,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({password:boundaryPassword})})
     expect(reset.status).toBe(303)
     expect((await web('/', member)).headers.get('location')).toBe('/sessions/new')
     expect((await json('/api/v1/auth/refresh', { refresh_token: tokens.refresh_token, device })).status).toBe(401)
@@ -995,7 +1025,7 @@ describe('iFinance in the Workers runtime', () => {
     expect(missingRefresh.status).toBe(400)
     expect(await missingRefresh.json()).toMatchObject({error:'Refresh token is required'})
     expect((await app.fetch(host + '/api/v1/accounts', { headers: { Authorization: 'Bearer ' + tokens.access_token } })).status).toBe(401)
-    expect(await cookie('member@test.local', 'reset-pass')).toContain('ifinance_session=')
+    expect(await cookie('member@test.local', boundaryPassword)).toContain('ifinance_session=')
     expect((await form('/settings/members', { name: 'Remove me', email: 'remove@test.local', password: 'remove-pass' }, owner)).status).toBe(303)
     const removable = await first<{ id:string }>(env.DB,"SELECT id FROM users WHERE email='remove@test.local'")
     const removedSession=await cookie('remove@test.local','remove-pass')
@@ -1051,7 +1081,7 @@ describe('iFinance in the Workers runtime', () => {
       memberHash,new Date().toISOString()).run()
     const member = await first<{ id: string }>(env.DB, "SELECT id FROM users WHERE email='member2@test.local'")
     const id = member!.id
-    const recovery = 'abcdeeff01020304'
+    const recovery = 'abcdeeff'
     await env.DB.batch([
       sql(env.DB, "UPDATE users SET otp_secret='JBSWY3DPEHPK3PXP',otp_required=1 WHERE id=?", id),
       sql(env.DB, 'INSERT INTO recovery_codes(user_id,digest) VALUES (?,?)', id, await digest(recovery)),
@@ -1465,7 +1495,9 @@ describe('iFinance in the Workers runtime', () => {
       await saveTransaction(db,{account_id:account,name:'Below zero',amount:'-0.0001',currency:'VND',date})
       const upper = await app.fetch(host+url+'?'+new URLSearchParams({account_id:account,max_amount:'-0.00001'}),{headers})
       expect(await upper.json()).toMatchObject({transactions:[{name:'Below zero'}],pagination:{total_count:1}})
-      expect((await app.fetch(host+url+'?start_date=invalid',{headers})).status).toBe(400)
+      const invalidDate=await app.fetch(host+url+'?start_date=invalid',{headers})
+      expect(invalidDate.status).toBe(500)
+      expect(await invalidDate.json()).toEqual({error:'internal_server_error',message:'Error: invalid date'})
 
       await sql(db,"UPDATE api_keys SET scope='read' WHERE id=?",keyId).run()
       const forbidden = await patch(transaction.id,{name:'Forbidden'})
@@ -1598,7 +1630,8 @@ describe('iFinance in the Workers runtime', () => {
       }
       expect(await first(db,'SELECT name FROM entries WHERE id=?',foreignEntry)).toEqual({name:'Foreign transaction'})
       const outsideAccount = await json('/api/v1/transactions',{transaction:{account_id:other,name:'Unowned account',date:today()}},headers)
-      expect(outsideAccount.status).toBe(404)
+      expect(outsideAccount.status).toBe(500)
+      expect(await outsideAccount.json()).toEqual({error:'internal_server_error',message:`Error: Couldn't find Account with 'id'=${other}`})
       const outsideCategory = await json('/api/v1/transactions',{transaction:{account_id:own[0],category_id:category,name:'Unowned category',date:today()}},headers)
       expect(outsideCategory.status).toBe(422)
       expect(await outsideCategory.json()).toMatchObject({error:'validation_failed',errors:['Category not found.']})
@@ -2895,6 +2928,12 @@ describe('iFinance in the Workers runtime', () => {
     const minimum=minimumEntryDate()
     const tooOld=await form('/transactions',{account_id:accountId,name:'Too old entry',date:minimum,amount:'1',nature:'expense'},owner)
     expect(tooOld.status).toBe(422)
+    const tooOldForm=await form('/transactions',{'entry[account_id]':accountId,'entry[name]':'Old nested entry',
+      'entry[date]':minimum,'entry[amount]':'1','entry[currency]':'VND','entry[nature]':'outflow'},owner)
+    expect(tooOldForm.status).toBe(422)
+    const tooOldMarkup=(await tooOldForm.text()).replaceAll('&#39;',"'")
+    expect(tooOldMarkup).toContain(`Date must be greater than ${minimum}`)
+    expect(tooOldMarkup).not.toContain(`Date must be greater than ${minimum}.`)
     const allowedDate=shiftDate(minimum,1)
     const allowed=await form('/transactions',{account_id:accountId,name:'Supported entry',date:allowedDate,amount:'1',nature:'expense'},owner)
     expect(allowed.status).toBe(303)
@@ -3696,6 +3735,46 @@ describe('iFinance in the Workers runtime', () => {
     } finally {
       await db.batch([sql(db,'DELETE FROM jobs WHERE ref IN (?,?)',id,`revert:${id}`),sql(db,'DELETE FROM imports WHERE id=?',id),
         sql(db,'DELETE FROM accounts WHERE id IN (?,?)',account,other),sql(db,'DELETE FROM transfers WHERE id=?',transfer ?? null),touchLedger(db)])
+    }
+  })
+
+  test('moves a published CSV transaction and reverts it through its original import', async () => {
+    const db = env.DB
+    const background = { ...env, JOBS:{ send:async()=>{} } as unknown as Bindings['JOBS'] }
+    const source = await saveAccount(db, { name:'CSV move source', type:'depository', currency:'VND' })
+    const destination = await saveAccount(db, { name:'CSV move destination', type:'depository', currency:'VND' })
+    const importId = await createDraft(db, 'owner', { kind:'transactions', filename:'move-transaction.csv', headers:['date','name','amount'] })
+    try {
+      await appendDraft(db, importId, { start:1, rows:[[today(),'Imported expense to move','913431']] })
+      await submitImport(background, importId, {
+        map_date:'0', map_name:'1', map_amount:'2', account_id:source, date_format:'%Y-%m-%d',
+      })
+      const job = await first<{ id:string }>(db, "SELECT id FROM jobs WHERE ref=? AND kind='import'", importId)
+      await processJob(background, job!.id)
+      await processJob(background, job!.id)
+      expect((await getImport(db, importId)).status).toBe('complete')
+      const imported = (await first<{ id:string; transaction_id:string }>(db,
+        'SELECT id,transaction_id FROM ledger WHERE import_id=? AND account_id=?', importId, source))!
+      const path = `/transactions/${imported.id}/account`
+      const listing = '/transactions?q%5Bsearch%5D=Imported+expense+to+move'
+      const moved = await app.fetch(host + path, { method:'POST', redirect:'manual',
+        headers:{ Cookie:owner, Origin:host, Referer:host + listing },
+        body:new URLSearchParams({ current_account_id:source, account_id:destination }) })
+      expect(moved.status).toBe(303)
+      expect(moved.headers.get('location')).toBe(`${listing}&notice=Transaction+moved+to+CSV+move+destination`)
+      expect(await first(db, 'SELECT id,transaction_id,account_id,import_id FROM ledger WHERE id=?', imported.id))
+        .toEqual({ ...imported, account_id:destination, import_id:importId })
+
+      await revertImport(background, importId)
+      expect((await web(`${path}/edit`, owner)).status).toBe(404)
+      const revert = await first<{ id:string }>(db, "SELECT id FROM jobs WHERE ref=? AND kind='revert'", importId)
+      await processJob(background, revert!.id)
+      expect((await getImport(db, importId)).status).toBe('draft')
+      expect(await first(db, 'SELECT id FROM entries WHERE id=?', imported.id)).toBeNull()
+      expect(await first(db, 'SELECT id FROM accounts WHERE id=?', destination)).toEqual({ id:destination })
+    } finally {
+      await db.batch([sql(db, 'DELETE FROM jobs WHERE ref=?', importId), sql(db, 'DELETE FROM imports WHERE id=?', importId),
+        sql(db, 'DELETE FROM accounts WHERE id IN (?,?)', source, destination), touchLedger(db)])
     }
   })
 

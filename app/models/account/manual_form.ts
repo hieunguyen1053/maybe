@@ -1,5 +1,5 @@
 import { decimal } from '../../../lib/money'
-import { familyCurrency, familyTimeZone, InputError, optional, sql, touchLedger } from '../application_record'
+import { familyCurrency, familyTimeZone, InputError, optional, optionalStoredInteger, sql, touchLedger } from '../application_record'
 import { accountInput, accountLockStatement, currentBalanceStatements, insertAccount, openingAnchorStatement, type Account } from '../ledger'
 import { commitAccountWrites } from '../sync'
 import type { JobQueue } from '../../jobs/dispatch'
@@ -8,7 +8,8 @@ export type ExistingManualAccount = { account: Account; currentBalance: string }
 export type ManualAccountType = Exclude<Account['type'],'property'>
 
 export async function saveManualAccount(db: D1Database, input:Record<string,unknown>, type:ManualAccountType,
-  detailParsers:Record<string,(value:string)=>string|null>, existing?:ExistingManualAccount, subtypes?:string[], queue?:JobQueue) {
+  detailParsers:Record<string,(value:string)=>string|null>, existing?:ExistingManualAccount, subtypes?:string[], queue?:JobQueue,
+  integerFields:readonly string[] = []) {
   const account = existing?.account
   if (input.accountable_id && input.accountable_id !== account?.accountable_id) throw new InputError('Account details not found.',404)
   const timeZone = await familyTimeZone(db)
@@ -19,7 +20,8 @@ export async function saveManualAccount(db: D1Database, input:Record<string,unkn
   const detailLocks: Record<string,string> = {}
   for (const [field, parse] of Object.entries(detailParsers)) {
     if (input[field] === undefined) continue
-    const raw = optional(input[field],field.replaceAll('_',' '))
+    const label=field.replaceAll('_',' ')
+    const raw = integerFields.includes(field)?optionalStoredInteger(input[field],label):optional(input[field],label)
     const value = raw === null ? null : parse(raw)
     const previous = details[field]
     if (value === (previous ?? null) || (typeof previous==='number' && String(previous)===value)) continue

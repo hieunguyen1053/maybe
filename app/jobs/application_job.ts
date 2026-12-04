@@ -14,7 +14,7 @@ import { expireSyncs, waitingForSyncChildren, type SyncScope } from '../models/s
 import { createAccountSyncs, insertSync, ownsSync, performSync, readySyncParent, waitForAccountSyncs, type JobGuard, type SyncJob } from './sync_job'
 import { dispatchJob } from './dispatch'
 import { importJobBatch, lostImportClaim } from './import_job_claim'
-import { importRowValues, type DraftRow } from '../models/import/row'
+import { importDecimal, importRowValues, validImportNumberFormat, type DraftRow } from '../models/import/row'
 import type { CsvCell } from '../models/import/csv'
 import { importableAccounts, importedAccountIds } from '../models/import/account_mapping'
 import { publishImportLabels, stageImportLabels, type ImportTag } from '../models/import/publish_labels'
@@ -64,7 +64,7 @@ export const csvDateFormats = dateFormats
 export const templateForKind: Record<ImportKind,string> = {
   transactions: 'date*,amount*,name,currency,category,tags,account,notes\r\n05/15/2024,-45.99,Grocery Store,USD,Food,groceries|essentials,Checking Account,Monthly grocery run\r\n05/16/2024,1500.00,Salary,,Income,,Main Account,\r\n05/17/2024,-12.50,Coffee Shop,,,coffee,,\r\n',
   trades: 'date*,ticker*,exchange_operating_mic,currency,qty*,price*,account,name\r\n05/15/2024,AAPL,XNAS,USD,10,150.00,Trading Account,Apple Inc. Purchase\r\n05/16/2024,GOOGL,XNAS,USD,-5,2500.00,Investment Account,Alphabet Inc. Sale\r\n05/17/2024,TSLA,XNAS,USD,2,700.50,Retirement Account,Tesla Inc. Purchase\r\n',
-  accounts: 'Account type*,Name*,Balance*,Currency\r\nDepository,Main Checking Account,1000.00,VND\r\nSavings,Emergency Fund,5000.00,VND\r\nCredit Card,Rewards Card,-500.00,VND\r\n',
+  accounts: 'Account type*,Name*,Balance*,Currency\r\nChecking,Main Checking Account,1000.00,VND\r\nSavings,Emergency Fund,5000.00,VND\r\nCredit Card,Rewards Card,-500.00,VND\r\n',
   mint: 'Date,Amount,Account Name,Description,Category,Labels,Currency,Notes,Transaction Type\r\n01/01/2024,-8.55,Checking,Starbucks,Food & Drink,Coffee|Breakfast,VND,Morning coffee,debit\r\n04/15/2024,2000,Savings,Paycheck,Income,,VND,Bi-weekly salary,credit\r\n',
 }
 
@@ -154,7 +154,7 @@ export async function configureImport(db: D1Database, id: string, data: Input) {
     amountTypeInflowValue:option('amount_type_inflow_value')??prior.amountTypeInflowValue??'',
   }
   if(!csvDateFormats.some(([,format])=>format===configuration.dateFormat)) throw new InputError('Select a valid date format.')
-  if(!['1,234.56','1.234,56','1 234,56','1,234'].includes(String(configuration.numberFormat))) throw new InputError('Select a valid number format.')
+  if(!validImportNumberFormat(configuration.numberFormat)) throw new InputError('Select a valid number format.')
   if(record.kind==='transactions'&&!['signed_amount','custom_column'].includes(String(configuration.amountTypeStrategy)))
     throw new InputError('Select a valid amount type strategy.')
   if (configuration.amountTypeStrategy === 'custom_column') {
@@ -409,7 +409,7 @@ export async function submitImport(env: Bindings, id: string, data: Input) {
     signageConvention: data.signage_convention ?? mapping.__configuration?.signageConvention ?? mapping.__signage_convention ?? 'inflows_positive',
     amountTypeInflowValue: data.amount_type_inflow_value ?? mapping.__configuration?.amountTypeInflowValue ?? mapping.__amount_type_inflow_value ?? '',
   }
-  if (!['1,234.56','1.234,56','1 234,56','1,234'].includes(String(configuration.numberFormat)))
+  if (!validImportNumberFormat(configuration.numberFormat))
     throw new InputError('Select a valid number format.')
   if (!csvDateFormats.some(([,format]) => format === configuration.dateFormat)) throw new InputError('Select a valid date format.')
   if (record.kind === 'transactions' && !['signed_amount','custom_column'].includes(String(configuration.amountTypeStrategy)))
@@ -558,7 +558,7 @@ function validateDraftRow(record: ImportRow, row: DraftRow, mapping: Record<stri
   }
   for (const [field,label] of record.kind === 'trades' ? [['qty','Quantity'],['price','Price']] : [['amount','Amount']]) {
     if (!value(field)) continue
-    try { decimal(value(field),label) }
+    try { importDecimal(value(field),label) }
     catch (error) { fieldErrors[field] = error instanceof InputError ? error.message : `${label} is invalid.` }
   }
   try {
@@ -661,7 +661,7 @@ async function importStep(env: Bindings, job: Job) {
         const type = normalizeMappingChoice('entity_type',selected)
         if (!['depository','investment','property','vehicle','crypto','other_asset','credit_card','loan','other_liability'].includes(type))
           throw new InputError('Select an accountable type for ' + (data.entity_type ?? 'this row') + '.')
-        const amount = decimal(data.amount,'Balance')
+        const amount = importDecimal(data.amount,'Balance')
         const account = accountInput({ name:data.name,type,currency:data.currency ?? defaultCurrency,
           opening_balance:amount.toFixed() },undefined,timeZone)
         return [insertAccount(db,id,account,record.id),openingAnchorStatement(db,id,account,record.id)]
@@ -703,15 +703,15 @@ async function importStep(env: Bindings, job: Job) {
             ON CONFLICT(ticker,exchange) DO NOTHING`,instrument.id,instrument.ticker,instrument.exchange,instrument.name,instrument.currency))
           security.push(instrument)
         }
-        const quantity = decimal(data.qty,'Quantity',48)
-        const price = decimal(data.price,'Price',48)
+        const quantity = importDecimal(data.qty,'Quantity',48)
+        const price = importDecimal(data.price,'Price',48)
         const signed = configuration.signageConvention==='inflows_positive'?quantity:quantity.negated()
         const amount = decimal(signed.times(price).toFixed(),'Amount')
         return [...rowStatements,insertEntry(db,id,{accountId:account.id,kind:'trade',date:day,name:data.name ?? instrument.ticker,currency:data.currency ?? defaultCurrency,
           amount:amount.toFixed(),security:instrument.id,price:price.toDecimalPlaces(4).toFixed(),
           quantity:quantity.toDecimalPlaces(4).toFixed(),importId:record.id})]
       }
-      let amount = decimal(data.amount)
+      let amount = importDecimal(data.amount)
       if(configuration.amountTypeStrategy === 'custom_column') amount=amount.times(data.entity_type === configuration.amountTypeInflowValue ? -1 : 1)
       else amount=amount.times(configuration.signageConvention === 'inflows_positive' ? -1 : 1)
       const categoryName = data.category?.trim() ?? ''

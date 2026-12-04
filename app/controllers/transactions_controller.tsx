@@ -9,14 +9,14 @@ import { entryDate, familyCurrency, familyToday, familyTimeZone, first, InputErr
 import { backPath, form, noticePath, redirect, render, type AppContext } from './application_controller'
 import { assignedMerchants, bulkTransactions, changeTransactionAccount, choices, deleteEntry, queryEntries, saveTransaction,
   transactionAccountChoices, transactionAccountEntry, transactionDetail, type Merchant, type Tag } from '../models/ledger'
+import { transactionAccountChangeRestriction } from '../models/transaction'
 import type { Environment } from '../../config/worker_types'
 import { Notice } from '../views/layouts/application'
 import { TransactionAccountModal, TransactionShow, transactionErrorId, type TransactionDraft } from '../views/transactions/show'
 import { entryUrl, TransactionRow, type TransactionListItem } from '../views/transactions/_table'
 import { TransactionHeader } from '../views/transactions/_header'
-import { TransactionCategory, transactionCategoryEditable } from '../views/transactions/_transaction_category'
 import { CategoryRuleCTA, type RulePrompt } from '../views/rules/_category_rule_cta'
-import { hasCategoryRule } from '../models/rule'
+import { categoryRulePrompt, rulePromptRedirect } from './transactions/category_update'
 import { transactionCalendar } from '../models/transaction/calendar'
 import { transactionPageFromParams, transactionPageParams, type TransactionPage } from '../models/transaction/search_params'
 import { redirectToTransactionCalendar } from './transactions/calendar_navigation'
@@ -32,21 +32,6 @@ async function storeTransactionPage(c: Context<Environment>, page: TransactionPa
 const stream = 'text/vnd.turbo-stream.html'
 const streamHeaders = { 'Content-Type': stream+'; charset=UTF-8', Vary:'Accept, Turbo-Frame' }
 const wantsStream = (c:AppContext)=>c.req.header('Accept')?.includes(stream)
-
-async function categoryRulePrompt(c:AppContext,entry:TransactionListItem,previousCategory:string|null):Promise<RulePrompt|undefined> {
-  const {category_id:categoryId,category_name:categoryName} = entry
-  if (!transactionCategoryEditable(entry) || !categoryId || !categoryName || categoryId===previousCategory) return
-  const user = c.get('user')
-  const dismissed = user.rule_prompt_dismissed_at ? Date.parse(user.rule_prompt_dismissed_at) : 0
-  if (user.rule_prompts_disabled || (dismissed && Date.now()-dismissed<86_400_000) || await hasCategoryRule(c.env.DB,categoryId)) return
-  return {categoryId,categoryName}
-}
-
-function rulePromptRedirect(c:AppContext,id:string,prompt:RulePrompt) {
-  const query = new URLSearchParams({notice:`Updated to ${prompt.categoryName}`,
-    cta_category_id:prompt.categoryId,cta_category_name:prompt.categoryName})
-  return c.redirect(`/transactions/${id}?${query}`,303)
-}
 
 function validateEntryType(type:string|undefined) {
   if (type!==undefined && type!=='Transaction') throw new InputError('Invalid transaction type.')
@@ -72,7 +57,7 @@ async function newTransactionValidationError(c:AppContext,fields:Record<string,u
     catch(dateError) {
       if(dateError instanceof InputError&&dateError.status===422)
         if(dateError.message==='Enter a valid date in YYYY-MM-DD format.') errors.push("Date can't be blank")
-        else dateConstraintError=dateError.message
+        else dateConstraintError=dateError.message.replace(/\.$/,'')
     }
   }
   if(!value('name').trim()) errors.push("Name can't be blank")
@@ -185,38 +170,17 @@ transactionRoutes.on(['DELETE', 'POST'], '/transactions/clear_filter', async (c)
   if (!Object.keys(page.q).length) target.set('filter_cleared', '1')
   return redirect(c, `/transactions?${target}`)
 })
-transactionRoutes.on(['PATCH','PUT','POST'],'/transactions/:id/category',async(c)=>{
-  const db = c.env.DB
-  const previous = await transactionDetail(db,c.req.param('id'))
-  if (!transactionCategoryEditable(previous)) throw new InputError('Transaction not found.',404)
-  const {fields,type,entryableId} = transactionEntryParams(await form(c))
-  validateEntryType(type)
-  validateEntryableId(entryableId,previous)
-  const id = await saveTransaction(db,{category_id:fields.category_id,excluded:fields.excluded},previous.id,
-    {allowTransfer:Boolean(previous.transfer_id)})
-  const entry = await transactionDetail(db,id)
-  const prompt = await categoryRulePrompt(c,entry,previous.category_id)
-  const calendar = redirectToTransactionCalendar(c,'Category updated')
-  if (calendar) return calendar
-  if (wantsStream(c)) return transactionUpdateStream(c,entry,prompt,fields.excluded===undefined)
-  if (prompt) return rulePromptRedirect(c,id,prompt)
-  return redirect(c,backPath(c,`/transactions/${id}`),'Category updated')
-})
-
 async function showAccountChange(c: AppContext, id: string, error?: InputError) {
   const db = c.env.DB
   const entry = await transactionAccountEntry(db, id)
-  const linked = entry.kind !== 'transaction' || entry.transfer_id !== null
-  const accounts = linked ? [] : await transactionAccountChoices(db, entry)
-  const modal = <TransactionAccountModal entry={entry} accounts={accounts}
-    error={linked ? 'Remove the transfer before changing its account.' : error?.message} />
-  const status = linked || error?.status === 409 ? 409 : error ? 422 : 200
-  const stream = 'text/vnd.turbo-stream.html'
-  if (error && c.req.header('Turbo-Frame') !== 'modal' && c.req.header('Accept')?.includes(stream)) {
-    return c.html(<turbo-stream action="replace" target="modal"><template>{modal}</template></turbo-stream>, status,
-      { 'Content-Type': `${stream}; charset=UTF-8`, Vary: 'Accept, Turbo-Frame' })
+  const restriction = transactionAccountChangeRestriction(entry)
+  const accounts = restriction ? [] : await transactionAccountChoices(db, entry)
+  const modal = <TransactionAccountModal entry={entry} accounts={accounts} error={restriction ?? error?.message} />
+  const status = restriction || error?.status === 409 ? 409 : error ? 422 : 200
+  if (error && c.req.header('Turbo-Frame') !== 'modal' && wantsStream(c)) {
+    return c.html(<turbo-stream action="replace" target="modal"><template>{modal}</template></turbo-stream>, status, streamHeaders)
   }
-  return render(c, 'Change account', modal, status, { frame: 'modal' })
+  return render(c, 'Change account', modal, status, { frame:'modal' })
 }
 
 transactionRoutes.get('/transactions/:id/account/edit', (c) => showAccountChange(c, c.req.param('id')))
@@ -252,19 +216,16 @@ async function transactionDrawer(c:AppContext,entry:TransactionListItem,draft?:T
   error?422:200,{frame:'drawer'})
 }
 
-function transactionUpdateStream(c:AppContext,entry:TransactionListItem,prompt?:RulePrompt,categoryOnly=false) {
+function transactionUpdateStream(c:AppContext,entry:TransactionListItem,prompt?:RulePrompt) {
   const fromAccount = /^\/accounts\/[^/]+$/.test(backPath(c,'/').split('?')[0])
-  const row = fromAccount ? <ActivityEntry entry={entry} /> : <TransactionRow entry={entry} />
+  const locale=c.get('user').family_locale
+  const row = fromAccount ? <ActivityEntry entry={entry} /> : <TransactionRow entry={entry} locale={locale} />
   return c.html(<>
-    {categoryOnly ? <turbo-stream action="replace" target={`category_menu_transaction_${entry.transaction_id??entry.id}`}><template>
-      <TransactionCategory entry={entry} />
-    </template></turbo-stream> : <>
-      <turbo-stream action="replace" target={`header_entry_${entry.id}`}><template>
-        <TransactionHeader entry={entry} locale={c.get('user').family_locale} />
-      </template></turbo-stream>
-      <turbo-stream action="replace" target={`entry_${entry.id}`}><template>{row}</template></turbo-stream>
-      <turbo-stream action="update" target={transactionErrorId(entry.id)}><template></template></turbo-stream>
-    </>}
+    <turbo-stream action="replace" target={`header_entry_${entry.id}`}><template>
+      <TransactionHeader entry={entry} locale={locale} />
+    </template></turbo-stream>
+    <turbo-stream action="replace" target={`entry_${entry.id}`}><template>{row}</template></turbo-stream>
+    <turbo-stream action="update" target={transactionErrorId(entry.id)}><template></template></turbo-stream>
     {prompt&&<turbo-stream action="replace" target="cta"><template>
       <CategoryRuleCTA userId={c.get('user').id} prompt={prompt} />
     </template></turbo-stream>}

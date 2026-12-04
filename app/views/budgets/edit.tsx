@@ -20,7 +20,7 @@ export function BudgetEdit({budget,estimates}:{budget:Budget;estimates:{income:s
         <Icon name="sparkles" />
         <div class="space-y-1 grow text-sm">
           <h4 class="text-primary">Autosuggest income &amp; spending budget</h4>
-          <p class="text-secondary">Based on transaction history.</p>
+          <p class="text-secondary">This will be based on transaction history. AI can make mistakes, verify before continuing.</p>
         </div>
         <Toggle id="auto_fill" label="Autosuggest income and spending budget" input={{
           'data-action':'change->budget-form#toggleAutoFill',

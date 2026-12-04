@@ -33,10 +33,8 @@ export function ActivityFeed({ account, entries, pagination, params, search, bal
           icon: 'credit-card' as const, frame: 'modal' }] : []),
       ]} />
     </div>
-    <form action={path} id="entries-search" method="get" data-controller="auto-submit-form" data-turbo-action="replace" class="mb-4 flex gap-2">
+    <form action={path} id="entries-search" method="get" data-controller="auto-submit-form" class="mb-4 flex gap-2">
       <input type="hidden" name="account_id" value={account.id} />
-      {[...params].filter(([key]) => ['period', 'chart_view', 'tab', 'per_page'].includes(key))
-        .map(([key, value]) => <input type="hidden" name={key} value={value} />)}
       <div class="grow"><div class="flex items-center gap-2 rounded-lg border border-secondary px-3 py-2 focus-within:border-gray-900 focus-within:ring-gray-100">
         <Icon name="search" />
         <input type="search" name="q[search]" aria-label="Search entries by name" placeholder="Search entries by name" value={search}
@@ -45,7 +43,7 @@ export function ActivityFeed({ account, entries, pagination, params, search, bal
     </form>
     {groups.length ? <>
       <div class="grid bg-container-inset rounded-xl grid-cols-12 items-center uppercase text-xs font-medium text-secondary px-5 py-3 mb-4">
-        <div class="pl-0.5 col-span-8 flex items-center gap-4"><input type="checkbox" class="checkbox checkbox--light" aria-label="Select all entries"
+        <div class="pl-0.5 col-span-8 flex items-center gap-4"><input type="checkbox" id="selection_entry" name="selection_entry" value="1" class="checkbox checkbox--light" aria-label="Select all entries"
           data-bulk-select-target="page" data-action="bulk-select#togglePageSelection" /><span>Date</span></div>
         <p class="col-span-4 justify-self-end">Amount</p>
       </div>
@@ -56,20 +54,20 @@ export function ActivityFeed({ account, entries, pagination, params, search, bal
             <summary class="cursor-pointer">
               <div class="flex items-center justify-between px-4 py-2 text-xs font-medium text-secondary">
                 <div class="flex items-center gap-4 pl-0.5">
-                  <input type="checkbox" id={`selection_entry_${group.date}`} aria-label={`Select ${displayLongDate(group.date,locale)}`}
+                  <input type="checkbox" id={`selection_entry_${group.date}`} name={`${group.date}_entries_selection`} value="1" aria-label={`Select ${displayLongDate(group.date,locale)}`}
                     class="checkbox checkbox--light" data-action="bulk-select#toggleGroupSelection" />
                   <p class="space-x-1.5 uppercase">{displayLongDate(group.date,locale)} <span>·</span> {group.entries.length}</p>
                 </div>
                 <div class="flex items-center gap-4">
-                  <span class="flex items-center gap-2 font-medium text-primary">{formatMoney(balance?.end_balance??'0',account.currency)}
+                  <span class="flex items-center gap-2 font-medium text-primary">{formatMoney(balance?.end_balance??'0',account.currency,{locale})}
                     <Tooltip text="The end of day balance, after all transactions and adjustments" placement="left" /></span>
                   <span class="transition-transform group-open:rotate-180"><Icon name="chevron-down" /></span>
                 </div>
               </div>
             </summary>
-            <div class="p-4"><BalanceReconciliation account={account} balance={balance} /></div>
+            <div class="p-4"><BalanceReconciliation account={account} balance={balance} locale={locale} /></div>
           </details>
-          <div class="rounded-lg bg-container shadow-border-xs">{group.entries.map((entry) => <ActivityEntry entry={entry} />)}</div>
+          <div class="rounded-lg bg-container shadow-border-xs">{group.entries.map((entry) => <ActivityEntry entry={entry} locale={locale} />)}</div>
         </div>
       })}</div>
       <div class="p-4"><Pagination info={pagination} path={path} params={params} /></div>

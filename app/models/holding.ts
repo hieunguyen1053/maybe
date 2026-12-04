@@ -30,10 +30,10 @@ export function holdingWeight(value: string | null, balance: string) {
   return total.isZero() ? new Money(1) : amount.div(total).times(100)
 }
 
-export function holdingTrend(position: Position, averageCost: string | null) {
+export function holdingTrend(position: Position, averageCost: string | null,locale?:string) {
   if (position.value === null || averageCost === null) return null
   const previous = new Money(position.quantity).times(averageCost).toFixed()
-  return moneyTrend(position.value, previous, position.currency)
+  return moneyTrend(position.value, previous, position.currency,'up',locale)
 }
 
 export async function holdingAverageCosts(db: D1Database, account: AccountBalance, positions: Position[], day: string) {

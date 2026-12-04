@@ -212,6 +212,7 @@ async function calculate(db: D1Database, day: string, {
     const activeEntries = sortedByAccount.get(account.id) ?? []
     const holdingsOn = holdingsByAccount.get(account.id)!
     let entryIndex = 0
+    let activeDay:string|undefined
     let holdingsBeforeOpening: Decimal | undefined
 
     function openAccount(asOf: string) {
@@ -230,7 +231,7 @@ async function calculate(db: D1Database, day: string, {
 
     function apply(entry: BalanceEntry) {
       if (entry.date < opening.date) return
-      const converted = exchangeExact(ratesByKey, new Money(entry.amount), entry.currency, account.currency, entry.date).toDecimalPlaces(4)
+      const converted = exchangeExact(ratesByKey, new Money(entry.amount), entry.currency, account.currency, entry.date)
       if (entry.kind === 'valuation') {
         total = converted
         missing.clear()
@@ -248,6 +249,11 @@ async function calculate(db: D1Database, day: string, {
     return dates.map((asOf) => {
       while (entryIndex < activeEntries.length && activeEntries[entryIndex].date <= asOf) {
         const entry = activeEntries[entryIndex++]
+        if(activeDay&&activeDay!==entry.date) {
+          // Rails persists each day's closing balance at four decimal places.
+          total=new Money(ledgerAmount(total))
+        }
+        activeDay=entry.date
         if (!opened && entry.date >= opening.date) openAccount(asOf)
         apply(entry)
       }
@@ -544,7 +550,7 @@ export class FinanceCompute extends DurableObject<Bindings> {
       let transactionInflows=zero(),transactionOutflows=zero()
       let tradeInflows=zero(),tradeOutflows=zero()
       for(const entry of entriesByDate.get(day)??[]) {
-        const amount=new Money(entry.amount).times(entry.rate??1).toDecimalPlaces(4)
+        const amount=new Money(entry.amount).times(entry.rate??1)
         if(entry.kind==='trade') {
           if(amount.isNegative()) tradeInflows=tradeInflows.plus(amount)
           else tradeOutflows=tradeOutflows.plus(amount)

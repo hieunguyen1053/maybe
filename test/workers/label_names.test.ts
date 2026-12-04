@@ -94,7 +94,7 @@ test('accepts case variants and rejects exact name conflicts within the househol
   const duplicateTag = await app.fetch(host+'/tags',{method:'POST',redirect:'manual',
     headers:{Cookie:cookie,Origin:host},body:new URLSearchParams({name:'Groceries'})})
   expect(duplicateTag.status).toBe(303)
-  expect(duplicateTag.headers.get('Location')).toBe('/tags?alert=Error+creating+tag%3A+Name+has+already+been+taken.')
+  expect(duplicateTag.headers.get('Location')).toBe('/tags')
 })
 
 test('publishes new CSV label spellings and preserves the mapping mode of older queued jobs',async()=>{

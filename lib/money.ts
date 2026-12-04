@@ -6,8 +6,21 @@ export const Money = Decimal.clone({ precision: 48, rounding: Decimal.ROUND_HALF
 export const maxAmount = new Money('999999999999999.9999')
 const amountOffset = 10n ** 19n
 
+export function postgresMedian(values:readonly Decimal[]) {
+  if (!values.length) return null
+  const ordered=values.map((value)=>value.toNumber()).sort((left,right)=>left-right)
+  const position=0.5*(ordered.length-1)
+  const lower=Math.floor(position),upper=Math.ceil(position)
+  return new Money(lower===upper?ordered[lower]:ordered[lower]+(position-lower)*(ordered[upper]-ordered[lower]))
+}
+
 export function decimalPrefix(value:string) {
   return /^[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:e[+-]?\d(?:_?\d)*)?/i.exec(value.trim())?.[0].replaceAll('_','')
+}
+
+export function bigDecimalPrefix(value:string) {
+  return /^[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[ed][+-]?\d(?:_?\d)*)?/i.exec(value.trim())?.[0]
+    .replaceAll('_','').replace(/[dD]/,'e')
 }
 
 export function decimal(value: unknown, label = 'Amount', scale = 4) {
@@ -57,14 +70,19 @@ export function currencyOptions(labelStyle:'code'|'name'='code') {
     .map(({iso_code,name})=>({value:iso_code,label:labelStyle==='name'?`${name} (${iso_code})`:`${iso_code} · ${name}`}))
 }
 
-export function formatMoney(value: string | Decimal, code = 'VND', { precision }: { precision?: number } = {}) {
+export function formatMoney(value: string | Decimal, code = 'VND', { precision,locale='en' }: { precision?: number;locale?:string } = {}) {
   const number = new Money(value)
   const data=currencyData(code)
   const amount=number.abs().toFixed(precision ?? data.default_precision)
   const [integer,fraction]=amount.split('.')
-  const grouped=integer.replace(/\B(?=(\d{3})+(?!\d))/g,data.delimiter)
-  const numeric=fraction === undefined ? grouped : grouped+data.separator+fraction
+  let delimiter=data.delimiter,separator=data.separator,format=data.default_format
+  if(data.iso_code==='EUR') {
+    if(locale==='nl'||locale==='pt') format='%u %n'
+    else if(locale==='en'||locale==='en_IE') { delimiter=',';separator='.' }
+  }
+  const grouped=integer.replace(/\B(?=(\d{3})+(?!\d))/g,delimiter)
+  const numeric=fraction === undefined ? grouped : grouped+separator+fraction
   const unit=data.symbol === '$' && data.iso_code !== 'USD' ? data.iso_code.slice(0,2)+data.symbol : data.symbol
-  const formatted=data.default_format.replace('%u',unit).replace('%n',numeric)
+  const formatted=format.replace('%u',unit).replace('%n',numeric)
   return number.isNegative() ? '-'+formatted : formatted
 }

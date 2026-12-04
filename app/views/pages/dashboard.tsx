@@ -10,15 +10,15 @@ import { displayLongDate } from '../../helpers/languages_helper'
 import { TrendChange } from '../shared/_trend_change'
 
 export function chartSeries(points: ChartPoint[], currency = 'VND', favorableDirection: 'up' | 'down' = 'up', locale?:string) {
-  function money(amount: string) { return { amount, currency, formatted: formatMoney(amount, currency) } }
+  function money(amount: string) { return { amount, currency, formatted: formatMoney(amount, currency,{locale}) } }
   return {
     start_date: points[0]?.date,
     end_date: points.at(-1)?.date,
     interval: points.length > 1 && shiftDate(points[0].date, 7) === points[1].date ? '1 week' : '1 day',
-    trend: moneyTrend(points.at(-1)?.value ?? '0', points[0]?.value ?? '0', currency, favorableDirection),
+    trend: moneyTrend(points.at(-1)?.value ?? '0', points[0]?.value ?? '0', currency, favorableDirection,locale),
     values: points.map((point) => ({
       date: point.date, date_formatted: displayLongDate(point.date,locale),
-      value: money(point.value), trend: moneyTrend(point.value, point.previous, currency, favorableDirection),
+      value: money(point.value), trend: moneyTrend(point.value, point.previous, currency, favorableDirection,locale),
     })),
   }
 }
@@ -56,7 +56,7 @@ function GroupWeight({ weight, color }: { weight: InstanceType<typeof Money>; co
   </div>
 }
 
-function BalanceSheet({ accounts, currency }: { accounts: AccountBalance[]; currency: string }) {
+function BalanceSheet({ accounts, currency, locale }: { accounts: AccountBalance[]; currency: string; locale?:string }) {
   const classes = [{ kind: 'asset', name: 'Assets' }, { kind: 'liability', name: 'Liabilities' }] as const
   return <div class="space-y-4" id="balance-sheet">
     {classes.map(({ kind, name }) => {
@@ -68,7 +68,7 @@ function BalanceSheet({ accounts, currency }: { accounts: AccountBalance[]; curr
       const weight = (value: string | InstanceType<typeof Money>) => total.isZero() ? new Money(0) : new Money(value).div(total).times(100)
       return <div class="bg-container shadow-border-xs rounded-xl space-y-4 p-4">
         <div class="flex items-center gap-2"><h2 class="text-lg font-medium inline-flex items-center gap-1.5"><span>{name}</span>
-          {!!grouped.length && <><span class="text-secondary">·</span><span class="text-secondary font-medium text-lg">{formatMoney(total, currency, { precision: 0 })}</span></>}</h2></div>
+          {!!grouped.length && <><span class="text-secondary">·</span><span class="text-secondary font-medium text-lg">{formatMoney(total, currency, { precision: 0,locale })}</span></>}</h2></div>
         {grouped.length ? <>
           <div class="space-y-4">
             <div class="flex gap-1">{grouped.map((type) => <div class="h-1.5 rounded-sm" style={`width:${weight(type.value).toFixed()}%;background-color:${type.color}`} />)}</div>
@@ -86,14 +86,14 @@ function BalanceSheet({ accounts, currency }: { accounts: AccountBalance[]; curr
                   <div class="w-40 shrink-0 flex items-center gap-4"><span class="group-open:rotate-90"><Icon name="chevron-right" /></span><p>{type.group}</p></div>
                   <div class="flex items-center justify-between text-right gap-6">
                     <div class="w-28 shrink-0 flex items-center justify-end gap-2"><GroupWeight weight={weight(type.value)} color={type.color} /></div>
-                    <div class="w-40 shrink-0"><p>{formatMoney(type.value, currency)}</p></div>
+                    <div class="w-40 shrink-0"><p>{formatMoney(type.value, currency,{locale})}</p></div>
                   </div>
                 </summary>
                 <div>{type.list.map((account, i) => <><div class="pl-12 pr-4 py-3 flex items-center justify-between text-sm font-medium">
                   <div class="flex items-center gap-3"><AccountLogo name={account.name} color={type.color} size="sm" /><a href={'/accounts/' + account.id}>{account.name}</a></div>
                   <div class="ml-auto flex items-center text-right gap-6">
                     <div class="w-28 shrink-0 flex items-center justify-end gap-2"><GroupWeight weight={weight(account.converted ?? '0')} color={type.color} /></div>
-                    <div class="w-40 shrink-0"><p>{formatMoney(account.balance, account.currency)}</p></div>
+                    <div class="w-40 shrink-0"><p>{formatMoney(account.balance, account.currency,{locale})}</p></div>
                   </div>
                 </div>{i < type.list.length - 1 && <hr class="border-tertiary ml-21 mr-4" />}</>)}</div>
               </details>{index < grouped.length - 1 && <hr class="border-tertiary mx-4 group-ruler" />}</>)}
@@ -107,8 +107,8 @@ function BalanceSheet({ accounts, currency }: { accounts: AccountBalance[]; curr
   </div>
 }
 
-export function CashflowSankey({period,graph:{data,currency}}:{period:PeriodKey;graph:CashflowGraph}) {
-  const formatted = Object.fromEntries(data.nodes.map(({value})=>[String(value),formatMoney(String(value),currency)]))
+export function CashflowSankey({period,graph:{data,currency},locale}:{period:PeriodKey;graph:CashflowGraph;locale?:string}) {
+  const formatted = Object.fromEntries(data.nodes.map(({value})=>[String(value),formatMoney(String(value),currency,{locale})]))
   return <TurboFrame id="cashflow_sankey_section"><section class="bg-container py-4 rounded-xl shadow-border-xs">
     <div id="cashflow-sankey-chart">
       <div class="flex justify-between items-center gap-4 px-4 mb-4"><h2 class="text-lg font-medium inline-flex items-center gap-1.5">Cashflow</h2>
@@ -141,8 +141,8 @@ export function DashboardView({report,firstName,period,cashflowPeriod,cashflow,h
         <section class="bg-container py-4 rounded-xl shadow-border-xs">
           <NetWorthChart report={report} period={period} locale={locale} syncing={syncing} />
         </section>
-        <section><BalanceSheet accounts={report.accounts} currency={report.currency} /></section>
-        <CashflowSankey period={cashflowPeriod} graph={cashflow} />
+        <section><BalanceSheet accounts={report.accounts} currency={report.currency} locale={locale} /></section>
+        <CashflowSankey period={cashflowPeriod} graph={cashflow} locale={locale} />
       </> : <section><div class="h-[300px] lg:h-[340px] bg-container shadow-border-xs rounded-xl py-4 flex flex-col items-center justify-center">
         <div class="space-y-3 text-center flex flex-col items-center"><FilledIcon icon="layers" />
           <p class="text-sm font-medium text-primary">No accounts yet</p>

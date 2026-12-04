@@ -3,18 +3,18 @@ import type { AccountActivityBalance } from '../../../services/finance_compute'
 import { formatMoney, Money } from '../../../../lib/money'
 import { Tooltip } from '../../DS/tooltip'
 
-export function BalanceReconciliation({ account, balance }: { account: Account; balance: AccountActivityBalance | null }) {
+export function BalanceReconciliation({ account, balance,locale }: { account: Account; balance: AccountActivityBalance | null;locale?:string }) {
   if (!balance) return <p class="text-sm text-secondary">No balance data available for this date</p>
-  return <div class="space-y-3">{accountActivityItems(account, balance).map((item) => <div>
+  return <div class="space-y-3">{accountActivityItems(account, balance).map((item) => <>
     {item.style === 'subtotal' && <hr class="border border-primary" />}
     <dl class="flex items-center gap-4 text-sm text-primary">
       <dt class="flex items-center gap-2">{item.label}<Tooltip text={item.tooltip} placement="left" /></dt>
       <hr class={`grow border-dashed ${item.style === 'final' ? 'border-primary' : 'border-secondary'}`} />
       <dd class={item.style === 'start' || item.style === 'final' ? 'font-bold' : item.style === 'subtotal' ? 'font-medium' : ''}>
-        {formatMoney(item.value, account.currency)}</dd>
+        {formatMoney(item.value, account.currency,{locale})}</dd>
     </dl>
     {item.style === 'adjustment' && <hr class="border border-primary" />}
-  </div>)}</div>
+  </>)}</div>
 }
 
 type ActivityItem={label:string;value:string;tooltip:string;style:'start'|'flow'|'subtotal'|'adjustment'|'final'}

@@ -34,9 +34,17 @@ export function optional(value: unknown, label: string, max = 240) {
 
 export function storedInteger(value: string, label: string) {
   const integer = Number.parseInt(value.replace(/(?<=\d)_(?=\d)/g,''),10)
-  if (Number.isNaN(integer)) return null
+  // ActiveRecord's integer type uses String#to_i for nonblank form values.
+  if (Number.isNaN(integer)) return '0'
   if (integer < -2147483648 || integer > 2147483647) throw new InputError(`${label} is outside the supported range.`)
   return String(integer)
+}
+
+export function optionalStoredInteger(value:unknown,label:string) {
+  if(value===undefined||value===null||value==='') return null
+  if(typeof value!=='string') throw new InputError(`${label} is invalid.`)
+  const trimmed=value.trim()
+  return trimmed?storedInteger(trimmed,label):null
 }
 
 export const defaultTimeZone='Asia/Ho_Chi_Minh'

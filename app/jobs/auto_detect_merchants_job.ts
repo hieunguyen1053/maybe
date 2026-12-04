@@ -26,9 +26,9 @@ export async function autoDetectMerchantsJob(env:Bindings,job:EnrichmentJob) {
       }
       const identity = [answer.value,answer.website]
       return [
-        sql(db,`INSERT INTO merchants(id,name,family_id,type,source,website_url,created_at,updated_at)
-          SELECT ?,?,NULL,'ProviderMerchant','ai',?,?,? WHERE EXISTS(SELECT 1 FROM entries WHERE ${target})
-          ON CONFLICT(source,name) WHERE type='ProviderMerchant' DO NOTHING`,crypto.randomUUID(),...identity,now,now,...bindings),
+        sql(db,`INSERT INTO merchants(id,name,family_id,type,source,website_url,logo_url,created_at,updated_at)
+          SELECT ?,?,NULL,'ProviderMerchant','ai',?,?,?,? WHERE EXISTS(SELECT 1 FROM entries WHERE ${target})
+          ON CONFLICT(source,name) WHERE type='ProviderMerchant' DO NOTHING`,crypto.randomUUID(),...identity,'https://logo.synthfinance.com/'+answer.website,now,now,...bindings),
         sql(db,`UPDATE jobs SET state='failed',lease=0,error=? WHERE id=? AND state='running' AND lease=?
           AND EXISTS(SELECT 1 FROM entries WHERE ${target}) AND ${conflictingProvider}`,
           'An AI merchant with this name already exists with a different website.',job.id,job.lease,...bindings,...identity),

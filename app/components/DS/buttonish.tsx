@@ -4,7 +4,7 @@ import { Activity, Asterisk, ArrowRightLeft, Bitcoin, CarFront, ChartLine, Circl
   Ambulance, Apple, Award, Baby, Battery, BedSingle, Beer, Bluetooth, Book, Briefcase, Building, Bus, Camera, CircleDollarSign, CookingPot, Cookie, CornerDownRight,
   Download, Dices, Dog, Drama, Drill, Drum, Dumbbell, Ellipsis, Gamepad2, GitBranch, GraduationCap, HandCoins, HandHelping, HardDriveUpload, Heart, IceCreamCone,
   Hash, Info, Layers, Lightbulb, ListFilter, LogOut, Map, Megaphone, MessageCircleQuestion, MessageSquareMore, Minus, Palette, PanelLeft, Phone, PiggyBank, Pill, Pizza, Plane, Plus, Printer, Puzzle, Ribbon,
-  Pencil, RefreshCw, Search, Settings, Shapes, Store, Tags, TriangleAlert, Wallet, X } from 'lucide-static'
+  Pencil, RefreshCw, Search, Settings, Shapes, Store, Tags, TriangleAlert, Wallet, X, CopyPlus } from 'lucide-static'
 import { Banknote, Bolt, ChartArea, Check, CircleAlert, CircleCheck, CircleDashed, CircleUser, CircleX, Copy, CornerDownLeft, Database, FolderPen, Frown, ImagePlus, Key, Keyboard,
   Link2, PencilLine, Settings2, ShieldCheck, ShieldPlus, Sparkles, Tag, Ticket, Trees, Users } from 'lucide-static'
 
@@ -15,7 +15,7 @@ const icons = {
   'pencil-line': PencilLine, 'folder-pen': FolderPen, sparkles: Sparkles,
   ambulance: Ambulance, apple: Apple, award: Award, baby: Baby, battery: Battery, 'bed-single': BedSingle, beer: Beer, bluetooth: Bluetooth, book: Book,
   briefcase: Briefcase, building: Building, bus: Bus, camera: Camera, 'circle-dollar-sign': CircleDollarSign, 'cooking-pot': CookingPot, cookie: Cookie,
-  'corner-down-right': CornerDownRight, dices: Dices, dog: Dog, drama: Drama, drill: Drill, drum: Drum, dumbbell: Dumbbell, 'gamepad-2': Gamepad2,
+  'corner-down-right': CornerDownRight, 'copy-plus':CopyPlus, dices: Dices, dog: Dog, drama: Drama, drill: Drill, drum: Drum, dumbbell: Dumbbell, 'gamepad-2': Gamepad2,
   'graduation-cap': GraduationCap, 'hand-helping': HandHelping, heart: Heart, 'ice-cream-cone': IceCreamCone, lightbulb: Lightbulb, phone: Phone,
   'piggy-bank': PiggyBank, pill: Pill, pizza: Pizza, plane: Plane, printer: Printer, puzzle: Puzzle, ribbon: Ribbon, 'shield-plus': ShieldPlus,
   tag: Tag, ticket: Ticket, trees: Trees, check: Check, 'link-2': Link2, keyboard: Keyboard, 'corner-down-left': CornerDownLeft,

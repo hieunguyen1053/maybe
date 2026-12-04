@@ -1,12 +1,13 @@
 import type { User } from '../../../../config/worker_types'
 import { Buttonish, Icon, TurboFrame } from '../../../components/DS/buttonish'
-import { Field, PostButton, resourceDeletionConfirm } from '../../layouts/application'
+import { Field, resourceDeletionConfirm } from '../../layouts/application'
 import { SettingsSection } from '../_section'
+import { UserAvatarField } from '../_user_avatar_field'
 
 export type Household = { family_id:string; name:string }
 export type Member = { id:string; name:string; role:User['role'] }
 
-export function ProfileShow({user,family,members}:{user:User;family:Household;members:Member[]}) {
+export function ProfileShow({user,family,members,hasProfileImage}:{user:User;family:Household;members:Member[];hasProfileImage:boolean}) {
   const owner = user.role==='owner'
   const action = '/users/'+user.id
   const [legacyFirst,...legacyLast] = user.name.split(/\s+/)
@@ -14,17 +15,9 @@ export function ProfileShow({user,family,members}:{user:User;family:Household;me
     <h1 class="text-primary text-3xl md:text-xl font-medium">Account</h1>
     <SettingsSection title="Profile" subtitle="Customize how you appear on iFinance">
       <div class="space-y-4">
-        <div class="flex flex-wrap items-start gap-4">
-          <img class="h-16 w-16 rounded-full object-cover" src={`/settings/avatar/${user.id}`} width="64" height="64" alt="Profile photo" />
-          <form class="grid gap-3" data-controller="avatar-upload" data-action="submit->avatar-upload#upload">
-            <Field label="Choose photo" name="avatar" type="file" accept="image/jpeg,image/png,image/webp" required />
-            <div><button class="button-secondary">Upload photo</button></div>
-            <p class="text-sm text-secondary" data-avatar-upload-target="status" role="status"></p>
-          </form>
-          <PostButton action="/settings/avatar/delete" danger>Remove photo</PostButton>
-        </div>
-        <form method="post" action={action} class="space-y-4">
+        <form method="post" action={action} enctype="multipart/form-data" class="space-y-4">
           <input type="hidden" name="_method" value="patch" />
+          <UserAvatarField id={user.id} attached={hasProfileImage} />
           <Field name="user[email]" label="Email" type="email" autocomplete="email" value={user.email} required />
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Field name="user[first_name]" label="First Name" autocomplete="given-name" value={user.first_name??legacyFirst} />

@@ -13,7 +13,7 @@ export function ApiKeyForm({replacing,name='',scope,error}: {replacing:boolean;n
     <SettingsSection title="Create New API Key" subtitle="Generate a key for programmatic access to your iFinance data.">
       <form method="post" action="/settings/api_key" class="space-y-4">
         <Notice message={error} error />
-        <Field name="api_key[name]" label="API Key Name" value={name} placeholder="e.g., My Budget App, Portfolio Tracker" maxLength={120} required />
+        <Field name="api_key[name]" label="API Key Name" value={name} placeholder="e.g., My Budget App, Portfolio Tracker" required />
         <fieldset class="space-y-2">
           <legend class="mb-2 text-sm font-medium text-primary">Permissions</legend>
           {permissions.map(({value,label,description})=><label class="flex items-start gap-3 bg-surface-inset rounded-lg p-3 border border-primary cursor-pointer">

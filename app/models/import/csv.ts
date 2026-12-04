@@ -26,16 +26,21 @@ function readCells(raw:string,values:string[],separator:string):CsvCell[] {
 }
 
 export function parseImportCsv(text:string,separator:string) {
-  const source=stripCsvCell(text.replace(/^\uFEFF/,''))
+  const source=stripCsvCell(text)
+  const hasLeadingBom=source.startsWith('\uFEFF')
+  // Papa strips an initial BOM and would parse a BOM-prefixed quoted header
+  // differently from Ruby CSV. Keep the BOM inside the first unquoted field.
+  const parseSource=hasLeadingBom?' '+source:source
   const records:CsvCell[][]=[]
   let headers:string[]|undefined
   let cursor=0
   let invalid=false
-  Papa.parse<string[]>(source,{delimiter:separator,step(result) {
+  Papa.parse<string[]>(parseSource,{delimiter:separator,step(result) {
     if (result.errors.length) invalid=true
-    if (headers) records.push(readCells(source.slice(cursor,result.meta.cursor),result.data,separator))
+    if (headers) records.push(readCells(parseSource.slice(cursor,result.meta.cursor),result.data,separator))
     else headers=result.data
     cursor=result.meta.cursor
   }})
+  if(hasLeadingBom&&headers?.[0]?.startsWith(' ')) headers[0]=headers[0].slice(1)
   return {headers:headers??[],rows:records,valid:!invalid && Boolean(headers?.length) && records.length>0}
 }

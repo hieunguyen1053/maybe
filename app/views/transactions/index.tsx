@@ -41,8 +41,8 @@ export function TransactionsIndex({ results, choices, state, calendar, locale }:
           class={`rounded-md px-3 py-1.5 text-sm font-medium ${selected ? 'bg-container text-primary shadow-border-xs' : 'text-secondary hover:text-primary'}`}>{label}</a>)}
     </nav>
     {!calendar && <div class="grid grid-cols-1 md:grid-cols-3 bg-container rounded-xl shadow-border-xs md:divide-x divide-y md:divide-y-0 divide-alpha-black-100 theme-dark:divide-alpha-white-200">
-      {([['total-transactions', 'Total transactions', summaryCount], ['total-income', 'Income', formatMoney(totals.income, totals.currency)],
-        ['total-expense', 'Expenses', formatMoney(totals.expenses, totals.currency)]] as const).map(([id, label, value]) =>
+      {([['total-transactions', 'Total transactions', summaryCount], ['total-income', 'Income', formatMoney(totals.income, totals.currency,{locale})],
+        ['total-expense', 'Expenses', formatMoney(totals.expenses, totals.currency,{locale})]] as const).map(([id, label, value]) =>
         <div class="p-4 space-y-2"><p class="text-sm text-secondary">{label}</p><p class="text-primary font-medium text-xl" id={id}>{value}</p></div>)}
     </div>}
     <div id="transactions" data-controller={calendar ? undefined : 'bulk-select'} data-bulk-select-singular-label-value="transaction"

@@ -70,6 +70,7 @@ async function toolCall<T extends ToolResult>(name: string, action: () => Promis
 }
 
 export function registerFinanceTools(server:McpServer,db:D1Database,compute:DurableObjectStub<FinanceCompute>,familyId:string) {
+  const familyLocale=async()=>((await first<{locale:string}>(db,'SELECT locale FROM family_preferences WHERE id=1 AND family_id=?',familyId))?.locale??'en')
   const householdCall = <T extends ToolResult>(name:string,action:()=>Promise<T>)=>toolCall(name,async()=>{
     const value = await action()
     if (!await first(db,'SELECT id FROM family_preferences WHERE id=1 AND family_id=?',familyId))
@@ -106,17 +107,17 @@ export function registerFinanceTools(server:McpServer,db:D1Database,compute:Dura
       ...(amount ? { amount, amount_operator: args.amount_operator! } : {}),
       ...(startDate ? { start_date: startDate } : {}), ...(endDate ? { end_date: endDate } : {}),
     }
-    const results = await queryEntries(db, query, {
+    const [results,locale] = await Promise.all([queryEntries(db, query, {
       accounts: args.accounts ?? [], categories: args.categories ?? [],
       merchants: args.merchants ?? [], tags: args.tags ?? [],
-    }, false, { web:true,order:args.order,familyId })
+    }, false, { web:true,railsTagSummary:true,order:args.order,familyId }),familyLocale()])
     return {
       transactions: results.entries.map((entry) => {
         const amountValue = new Money(entry.amount).abs()
         const tags = JSON.parse(entry.tags_json) as { name: string }[]
         return {
           date: entry.date, amount: amountValue.toFixed(), currency: entry.currency,
-          formatted_amount: formatMoney(amountValue, entry.currency),
+          formatted_amount: formatMoney(amountValue, entry.currency,{locale}),
           classification: new Money(entry.amount).isNegative() ? 'income' as const : 'expense' as const,
           account: entry.account_name, category: entry.category_name, merchant: entry.merchant_name,
           tags: tags.map((tag) => tag.name), is_transfer: ['funds_movement','cc_payment','loan_payment'].includes(entry.transaction_kind),
@@ -124,8 +125,8 @@ export function registerFinanceTools(server:McpServer,db:D1Database,compute:Dura
       }),
       total_results: results.pagination.total_count, page: results.pagination.page, page_size: 50,
       total_pages: results.pagination.total_pages,
-      total_income: formatMoney(results.totals.income, results.totals.currency),
-      total_expenses: formatMoney(results.totals.expenses, results.totals.currency),
+      total_income: formatMoney(results.totals.income, results.totals.currency,{locale}),
+      total_expenses: formatMoney(results.totals.expenses, results.totals.currency,{locale}),
     }
   }))
 
@@ -134,18 +135,18 @@ export function registerFinanceTools(server:McpServer,db:D1Database,compute:Dura
     description: 'List household accounts with current balances and monthly balance history for up to five years.',
     inputSchema: z.object({}), outputSchema: accountsOutputSchema, annotations: toolAnnotations,
   }, async () => householdCall('get_accounts', async () => {
-    const {asOfDate,accounts,histories} = await compute.accountMonthlyHistories()
+    const [{asOfDate,accounts,histories},locale] = await Promise.all([compute.accountMonthlyHistories(),familyLocale()])
     return {
       as_of_date: asOfDate,
       accounts: accounts.map((account) => {
         const history = histories[account.id]
         return {
           name: account.name, balance: account.balance, currency: account.currency,
-          balance_formatted: formatMoney(account.balance, account.currency), classification: account.classification,
+          balance_formatted: formatMoney(account.balance, account.currency,{locale}), classification: account.classification,
           type:accountableTypeNames[account.type],start_date:history.startDate,status:account.status,
           historical_balances: {
             start_date:history.historyStart,end_date:asOfDate,interval:'1 month',
-            values:history.values.map((balance)=>formatMoney(balance,account.currency)),
+            values:history.values.map((balance)=>formatMoney(balance,account.currency,{locale})),
           },
         }
       }),
@@ -157,7 +158,7 @@ export function registerFinanceTools(server:McpServer,db:D1Database,compute:Dura
     description: 'Get current household net worth, assets, liabilities, five-year monthly history, and debt-to-asset ratio.',
     inputSchema: z.object({}), outputSchema: balanceSheetOutputSchema, annotations: toolAnnotations,
   }, async () => householdCall('get_balance_sheet', async () => {
-    const asOfDate = await familyToday(db)
+    const [asOfDate,locale] = await Promise.all([familyToday(db),familyLocale()])
     const fiveYearsAgo = periodStart(asOfDate, 'last_5_years')
     const oldest = await first<{date:string|null}>(db,`SELECT MIN(e.date) AS date FROM entries e
       JOIN accounts a ON a.id=e.account_id LEFT JOIN imports i ON i.id=e.import_id
@@ -169,19 +170,21 @@ export function registerFinanceTools(server:McpServer,db:D1Database,compute:Dura
     const report = await compute.reportWithHistory(oldestDate,asOfDate)
     const { currency } = report
     const points = oldestDate<asOfDate?(report.history??[]):[]
+    const visibleAccounts=report.accounts.filter((account)=>account.status==='active'||account.status==='draft')
     const series = (key:'net'|'assets'|'liabilities',classification?:'asset'|'liability') => ({
       start_date:oldestDate,end_date:asOfDate,interval:'1 month',
-      values:report.accounts.some((account)=>!classification||account.classification===classification)
-        ? points.map((point)=>formatMoney(point[key],currency)):[],
+      values:visibleAccounts.some((account)=>!classification||account.classification===classification)
+        ? points.map((point)=>formatMoney(point[key],currency,{locale})):[],
     })
-    const ratio = new Money(report.assets).isZero()
-      ? (new Money(report.liabilities).isZero() ? '0%' : 'N/A')
-      : new Money(report.liabilities).div(report.assets).times(100).toFixed(0) + '%'
+    const assetTotal=new Money(report.assets),liabilityTotal=new Money(report.liabilities)
+    const ratio=assetTotal.isZero()
+      ? (liabilityTotal.isZero()?'0%':liabilityTotal.isNegative()?'-Inf%':'Inf%')
+      : liabilityTotal.div(assetTotal).times(100).toFixed(0)+'%'
     return {
       as_of_date: asOfDate, oldest_account_start_date: oldest?.date ?? asOfDate, currency,
-      net_worth: { current: formatMoney(report.net, currency), monthly_history: series('net') },
-      assets: { current: formatMoney(report.assets, currency), monthly_history: series('assets','asset') },
-      liabilities: { current: formatMoney(report.liabilities, currency), monthly_history: series('liabilities','liability') },
+      net_worth: { current: formatMoney(report.net, currency,{locale}), monthly_history: series('net') },
+      assets: { current: formatMoney(report.assets, currency,{locale}), monthly_history: series('assets','asset') },
+      liabilities: { current: formatMoney(report.liabilities, currency,{locale}), monthly_history: series('liabilities','liability') },
       insights: { debt_to_asset_ratio: ratio },
     }
   }))
@@ -195,10 +198,10 @@ export function registerFinanceTools(server:McpServer,db:D1Database,compute:Dura
     }),
     outputSchema: incomeStatementOutputSchema,
     annotations: toolAnnotations,
-  }, async (args) => householdCall('get_income_statement', async () => getIncomeStatement(db,args.start_date,args.end_date)))
+  }, async (args) => householdCall('get_income_statement', async () => getIncomeStatement(db,args.start_date,args.end_date,await familyLocale())))
 }
 
-async function getIncomeStatement(db:D1Database,startInput:string,endInput:string) {
+async function getIncomeStatement(db:D1Database,startInput:string,endInput:string,locale:string) {
   const startDate = date(startInput)
   const endDate = date(endInput)
   if (startDate>endDate) throw new InputError('Start date must be on or before end date.')
@@ -209,21 +212,27 @@ async function getIncomeStatement(db:D1Database,startInput:string,endInput:strin
   const savingsRate = income.total.isZero()?new Money(0):netIncome.div(income.total).times(100)
   return {
     currency,period:{start_date:startDate,end_date:endDate},
-    income:{total:formatMoney(income.total,currency),by_category:toCategoryTotals(income.categories,income.total,currency)},
-    expense:{total:formatMoney(expenses.total,currency),by_category:toCategoryTotals(expenses.categories,expenses.total,currency)},
+    income:{total:formatMoney(income.total,currency,{locale}),by_category:toCategoryTotals(income.categories,income.total,currency,locale)},
+    expense:{total:formatMoney(expenses.total,currency,{locale}),by_category:toCategoryTotals(expenses.categories,expenses.total,currency,locale)},
     insights:{
-      net_income:formatMoney(netIncome,currency),savings_rate:savingsRate.toDecimalPlaces(2).toFixed()+'%',
-      median_monthly_income:formatMoney(stats.income?.median??'0',currency),
-      median_monthly_expenses:formatMoney(stats.expense?.median??'0',currency),
-      avg_monthly_expenses:formatMoney(stats.expense?.average??'0',currency),
+      net_income:formatMoney(netIncome,currency,{locale}),savings_rate:railsPercentage(savingsRate),
+      median_monthly_income:formatMoney(stats.income?.median??'0',currency,{locale}),
+      median_monthly_expenses:formatMoney(stats.expense?.median??'0',currency,{locale}),
+      avg_monthly_expenses:formatMoney(stats.expense?.average??'0',currency,{locale}),
     },
   }
 }
 
-function toCategoryTotals(categories:CategoryPeriodTotal[],total:IncomeAmount,currency:string) {
+function railsPercentage(value:InstanceType<typeof Money>) {
+  const [whole,fraction='']=value.toDecimalPlaces(2).toFixed(2).split('.')
+  const decimals=fraction.replace(/0+$/,'')
+  return `${decimals?whole+'.'+decimals:whole}%`
+}
+
+function toCategoryTotals(categories:CategoryPeriodTotal[],total:IncomeAmount,currency:string,locale:string) {
   function formatted({name,amount}:CategoryPeriodTotal) {
     const weight = total.isZero()?new Money(0):amount.div(total).times(100)
-    return {name,total:formatMoney(amount,currency),percentage_of_total:weight.toFixed(1)+'%'}
+    return {name,total:formatMoney(amount,currency,{locale}),percentage_of_total:weight.toFixed(1)+'%'}
   }
   return categories.toSorted((a,b)=>b.amount.comparedTo(a.amount)||a.name.localeCompare(b.name)).map((category)=>({
     ...formatted(category),subcategory_totals:category.children.map(formatted),

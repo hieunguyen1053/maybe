@@ -12,9 +12,9 @@ import { BudgetActualsSummary } from './_actuals_summary'
 import { BudgetedSummary } from './_budgeted_summary'
 import { BudgetPicker } from './_picker'
 
-export function BudgetView({currentMonth,budget,categories,actuals,tab,minMonth,estimates}: {
+export function BudgetView({currentMonth,budget,categories,actuals,tab,minMonth,estimates,locale='en'}: {
   currentMonth:string;budget:Budget;categories:BudgetCategory[];actuals:IncomeStatementPeriod
-  tab?:string;minMonth:string;estimates:CategoryEstimates
+  tab?:string;minMonth:string;estimates:CategoryEstimates;locale?:string
 }) {
   const {month,currency} = budget
   const path = '/budgets/' + budgetParam(month)
@@ -26,13 +26,13 @@ export function BudgetView({currentMonth,budget,categories,actuals,tab,minMonth,
   const actual = (category:BudgetCategory)=>budgetCategorySpending(category.id,actuals.expenses.byId)
   const row = (category:BudgetCategory)=><BudgetCategoryRow id={category.allocationId} path={path} name={category.name} color={category.color} icon={category.icon}
     actual={actual(category)} planned={new Money(category.amount)} currency={category.currency}
-    initialized={initialized} median={estimates.get(category.id)?.median??'0'} />
+    initialized={initialized} median={estimates.get(category.id)?.median??'0'} locale={locale} />
   const unused = 'var(--budget-unallocated-fill)'
   const segments = allocationsValid ? categories.map((category)=>({id:category.allocationId,amount:actual(category).toFixed(),color:category.color}))
     : [{id:'unused',amount:'1',color:unused}]
   const uncategorized = budgetCategorySpending(null,actuals.expenses.byId)
   if (allocationsValid&&remaining.gt(0)) segments.push({id:'unused',amount:remaining.toFixed(),color:unused})
-  const actualsSummary = <BudgetActualsSummary actuals={actuals} currency={currency} />
+  const actualsSummary = <BudgetActualsSummary actuals={actuals} currency={currency} locale={locale} />
   return <div class="pb-12">
     <div class="flex items-center gap-1 mb-4"><div class="flex items-center gap-2">
       {shiftBudgetMonth(month,-1)>=minMonth ? <Buttonish href={'/budgets/' + budgetParam(shiftBudgetMonth(month,-1))} icon="chevron-left" variant="icon" label="Previous month" /> :
@@ -57,9 +57,9 @@ export function BudgetView({currentMonth,budget,categories,actuals,tab,minMonth,
             <div class="flex justify-center items-center h-full" data-donut-chart-target="contentContainer">
               <div class="flex flex-col items-center" data-donut-chart-target="defaultContent">
                 {initialized ? <><div class="text-gray-600 text-sm mb-2">Spent</div>
-                  <div class={`mb-2 text-3xl font-medium ${remaining.lt(0) ? 'text-red-500' : 'text-primary'}`}>{formatMoney(actuals.expenses.total, currency)}</div>
-                  <Buttonish href={path + '/edit'} variant="secondary" icon="pencil">of {formatMoney(budgeted, currency)}</Buttonish></> :
-                  <><div class="text-subdued text-3xl mb-2">{formatMoney('0', currency)}</div><Buttonish href={path + '/edit'} icon="plus">New budget</Buttonish></>}
+                  <div class={`mb-2 text-3xl font-medium ${remaining.lt(0) ? 'text-red-500' : 'text-primary'}`}>{formatMoney(actuals.expenses.total, currency,{locale})}</div>
+                  <Buttonish href={path + '/edit'} variant="secondary" icon="pencil">of {formatMoney(budgeted, currency,{locale})}</Buttonish></> :
+                  <><div class="text-subdued text-3xl mb-2">{formatMoney('0', currency,{locale})}</div><Buttonish href={path + '/edit'} icon="plus">New budget</Buttonish></>}
               </div>
               {categories.map((category)=><div id={`segment_${category.allocationId}`} class="hidden">
                 <div class="flex flex-col gap-2 items-center">
@@ -68,35 +68,36 @@ export function BudgetView({currentMonth,budget,categories,actuals,tab,minMonth,
                     <span class="text-sm text-secondary">{category.name}</span>
                   </div>
                   <span class={`text-3xl font-medium ${actual(category).gt(category.amount)?'text-red-500':'text-primary'}`}>
-                    {formatMoney(actual(category),category.currency)}
+                    {formatMoney(actual(category),category.currency,{locale})}
                   </span>
-                  <Buttonish href={`${path}/budget_categories`} variant="secondary" icon="pencil">of {formatMoney(category.amount,category.currency,{precision:0})}</Buttonish>
+                  <Buttonish href={`${path}/budget_categories`} variant="secondary" icon="pencil">of {formatMoney(category.amount,category.currency,{precision:0,locale})}</Buttonish>
                 </div>
               </div>)}
               <div id="segment_unused" class="hidden"><p class="text-sm text-secondary text-center mb-2">Unused</p>
-                <p class="text-3xl font-medium text-primary">{formatMoney(remaining, currency)}</p></div>
+                <p class="text-3xl font-medium text-primary">{formatMoney(remaining, currency,{locale})}</p></div>
             </div>
           </div>}
         </div>
-        {initialized && toAllocate.gt(0) ? <Tabs active={tab === 'actuals' ? 'actuals' : 'budgeted'} tabs={[
-          {id:'budgeted',name:'Budgeted',content:<BudgetedSummary budget={budget} actuals={actuals} />},
+          {initialized && toAllocate.gt(0) ? <Tabs active={tab === 'actuals' ? 'actuals' : 'budgeted'} tabs={[
+          {id:'budgeted',name:'Budgeted',content:<BudgetedSummary budget={budget} actuals={actuals} locale={locale} />},
           {id:'actuals',name:'Actual',content:actualsSummary},
         ]} /> : actualsSummary}
       </div>
       <div class="w-full grow bg-container rounded-xl shadow-border-xs p-4">
         <div class="flex items-center justify-between mb-4"><h2 class="text-lg font-medium">Categories</h2>
-          {initialized && <Buttonish href={path + '/budget_categories'} variant="secondary" icon="settings">Edit</Buttonish>}</div>
+          {initialized && <Buttonish href={path + '/budget_categories'} variant="secondary" icon="settings-2">Edit</Buttonish>}</div>
         <div class="bg-container-inset rounded-xl p-1">
           <div class="flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-secondary uppercase">
             <p>Categories</p><span>·</span><p>{categories.length}</p><p class="ml-auto">Amount</p></div>
           <div class="bg-container py-1 shadow-border-xs rounded-md">
             {roots.length ? <>
-              {roots.map((category)=><div class="border-b border-tertiary">
+            {roots.map((category)=><>
                 {row(category)}
                 {categories.filter((child)=>child.parent_id===category.id).map((child)=><div class="w-full flex items-center pl-8 -mt-4 text-subdued">
                   <Icon name="corner-down-right" color="current" />{row(child)}
                 </div>)}
-              </div>)}
+                <hr class="border-divider mx-4" />
+              </>)}
               <BudgetCategoryRow id={uncategorizedBudgetCategoryId} path={path} name="Uncategorized" color="#737373" icon="circle-dashed"
                 actual={uncategorized} planned={toAllocate.isNegative()?new Money(0):toAllocate} currency={actuals.currency}
                 initialized={initialized} median={estimates.get(uncategorizedBudgetCategoryId)?.median??'0'} />

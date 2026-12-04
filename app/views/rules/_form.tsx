@@ -37,10 +37,10 @@ export function RuleEditor({rule,saved,values,ai,currency,error}: {rule:Rule;sav
   if (ai || actions.some(({kind})=>kind==='ai_merchant')) executors.push({key:actionTypes.ai_merchant,label:actionLabels.ai_merchant,type:'function'})
   const conditionPrefix = 'rule[conditions_attributes]'
   const actionPrefix = 'rule[actions_attributes]'
-  const title = saved?'Edit rule':'New rule'
+  const title = saved?`Edit transaction rule${saved.name?` "${saved.name}"`:''}`:'New transaction rule'
   const date = rule.effective_date==='1900-01-01'?null:rule.effective_date
 
-  return <Dialog title={title}>
+  return <><a href="/rules">Back to rules</a><Dialog title={title}>
     <form method="post" action={saved?`/rules/${saved.id}`:'/rules'} data-controller="rules" data-turbo-frame="modal" class="space-y-6">
       {saved && <input type="hidden" name="_method" value="patch" />}
       <input type="hidden" name="rule[resource_type]" value="transaction" />
@@ -64,7 +64,7 @@ export function RuleEditor({rule,saved,values,ai,currency,error}: {rule:Rule;sav
               filters={filters} persisted={persisted.has(group.id)} />)}</ul>
           <div class="flex flex-wrap gap-2">
             <Buttonish icon="plus" variant="ghost" action="rules#addCondition">Add condition</Buttonish>
-            <Buttonish icon="plus" variant="ghost" action="rules#addConditionGroup">Add condition group</Buttonish>
+            <Buttonish icon="copy-plus" variant="ghost" action="rules#addConditionGroup">Add condition group</Buttonish>
           </div>
         </div>
       </section>
@@ -92,5 +92,5 @@ export function RuleEditor({rule,saved,values,ai,currency,error}: {rule:Rule;sav
       </section>
       <Buttonish type="submit" classes="w-full justify-center">{saved?'Update Rule':'Create Rule'}</Buttonish>
     </form>
-  </Dialog>
+  </Dialog></>
 }

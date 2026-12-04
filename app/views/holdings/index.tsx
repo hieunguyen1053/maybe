@@ -9,8 +9,8 @@ export function holdingsFrameId(accountId: string) {
   return `holdings_account_${accountId}`
 }
 
-export function HoldingsIndex({ account, positions, averageCosts }: {
-  account: AccountBalance; positions: AccountBalance['holdings']; averageCosts: Map<string, string | null>
+export function HoldingsIndex({ account, positions, averageCosts,locale }: {
+  account: AccountBalance; positions: AccountBalance['holdings']; averageCosts: Map<string, string | null>;locale?:string
 }) {
   const balance = new Money(account.balance)
   const cashWeight = balance.isZero() ? new Money(0) : new Money(account.cash).div(balance).times(100)
@@ -36,10 +36,10 @@ export function HoldingsIndex({ account, positions, averageCosts }: {
             </div>
             <div class="col-span-2 flex justify-end items-center gap-2"><ProgressCircle progress={cashWeight.toNumber()} /><p>{cashWeight.toFixed(1)}%</p></div>
             <p class="col-span-2 text-right text-secondary">--</p>
-            <p class="col-span-2 text-right">{formatMoney(account.cash,account.currency)}</p>
+            <p class="col-span-2 text-right">{formatMoney(account.cash,account.currency,{locale})}</p>
             <p class="col-span-2 text-right text-secondary">--</p>
           </div>
-          {positions.map((position) => <HoldingRow position={position} account={account} averageCost={averageCosts.get(position.id) ?? null} />)}
+          {positions.map((position) => <HoldingRow position={position} account={account} averageCost={averageCosts.get(position.id) ?? null} locale={locale} />)}
         </div>
       </div>
     </div>

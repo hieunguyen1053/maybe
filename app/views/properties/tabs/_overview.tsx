@@ -6,14 +6,14 @@ import { defaultAreaUnit } from '../../../models/property'
 import type { AccountBalance } from '../../../services/finance_compute'
 import { AccountSummaryCard, AccountValuationTrend } from '../../accounts/_summary_card'
 
-export function PropertyOverview({account,valuation}: {account:AccountBalance;valuation:Pick<Entry,'amount'|'currency'>|null}) {
+export function PropertyOverview({account,valuation,locale}: {account:AccountBalance;valuation:Pick<Entry,'amount'|'currency'>|null;locale?:string}) {
   const details = JSON.parse(account.details ?? '{}') as Record<string,string|number|null>
   const purchasePrice = valuation?.amount ?? account.balance
   return <>
     <div class="grid grid-cols-3 gap-2">
-      <AccountSummaryCard title="Market Value">{formatMoney(account.balance,account.currency)}</AccountSummaryCard>
-      <AccountSummaryCard title="Purchase Price">{formatMoney(purchasePrice,valuation?.currency ?? account.currency)}</AccountSummaryCard>
-      <AccountSummaryCard title="Trend"><AccountValuationTrend balance={account.balance} previous={purchasePrice} currency={account.currency} /></AccountSummaryCard>
+      <AccountSummaryCard title="Market Value">{formatMoney(account.balance,account.currency,{locale})}</AccountSummaryCard>
+      <AccountSummaryCard title="Purchase Price">{formatMoney(purchasePrice,valuation?.currency ?? account.currency,{locale})}</AccountSummaryCard>
+      <AccountSummaryCard title="Trend"><AccountValuationTrend balance={account.balance} previous={purchasePrice} currency={account.currency} locale={locale} /></AccountSummaryCard>
       <AccountSummaryCard title="Year Built">{details.year_built ?? 'Unknown'}</AccountSummaryCard>
       <AccountSummaryCard title="Living Area">{formatMeasurement(details.area_value,details.area_unit ?? defaultAreaUnit) ?? 'Unknown'}</AccountSummaryCard>
     </div>

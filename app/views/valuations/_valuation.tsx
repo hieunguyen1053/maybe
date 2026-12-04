@@ -2,7 +2,7 @@ import { formatMoney } from '../../../lib/money'
 import { Icon, TurboFrame } from '../../components/DS/buttonish'
 import type { Entry } from '../../models/ledger'
 
-export function ValuationRow({entry}: {entry:Entry}) {
+export function ValuationRow({entry,locale}: {entry:Entry;locale?:string}) {
   const opening = entry.valuation_type==='opening_anchor'
   const color = opening ? '#D444F1' : 'var(--color-gray)'
   return <TurboFrame id={`entry_${entry.id}`}><TurboFrame id={`valuation_${entry.valuation_id ?? entry.id}`}>
@@ -18,7 +18,7 @@ export function ValuationRow({entry}: {entry:Entry}) {
           <a class="truncate hover:underline" href={`/valuations/${entry.id}`} data-turbo-frame="drawer" data-turbo-prefetch="false">{entry.name}</a>
         </div>
       </div>
-      <p class="col-span-4 justify-self-end whitespace-nowrap font-bold">{formatMoney(entry.amount,entry.currency)}</p>
+      <p class="col-span-4 justify-self-end whitespace-nowrap font-bold">{formatMoney(entry.amount,entry.currency,{locale})}</p>
     </div>
   </TurboFrame></TurboFrame>
 }

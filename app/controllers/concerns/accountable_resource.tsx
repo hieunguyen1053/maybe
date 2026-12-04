@@ -1,10 +1,10 @@
 import { Hono } from 'hono'
 import type { Child } from 'hono/jsx'
 import type { Environment } from '../../../config/worker_types'
-import { familyCurrency, first, InputError } from '../../models/application_record'
+import { familyCurrency, InputError } from '../../models/application_record'
 import { accountables, accountableTypeNames } from '../../models/account/accountable'
 import { saveManualAccount, type ExistingManualAccount, type ManualAccountType } from '../../models/account/manual_form'
-import type { Account } from '../../models/ledger'
+import { getAccount, type Account } from '../../models/ledger'
 import type { JobQueue } from '../../jobs/dispatch'
 import { currency as validCurrency } from '../../../lib/money'
 import { AccountMethodPicker, accountMethodTitle } from '../../views/accounts/new'
@@ -23,9 +23,8 @@ export function manualAccountRoutes({ type, fields = [], save, editor, methodPic
   const notice = `${type[0].toUpperCase()}${type.slice(1).replaceAll('_',' ')} account`
 
   async function existingAccount(c:AppContext,id:string) {
-    const account = await first<Account>(c.env.DB,`SELECT * FROM visible_accounts WHERE id=? AND type=?
-      AND family_id=(SELECT family_id FROM family_preferences WHERE id=1)`,id,type)
-    if (!account) throw new InputError('Account not found.',404)
+    const account = await getAccount(c.env.DB,id)
+    if (account.type!==type) throw new InputError('Account not found.',404)
     const [calculated] = await c.env.COMPUTE.getByName('report').accountsById([id])
     return {account,currentBalance:calculated?.balance ?? account.opening_balance}
   }

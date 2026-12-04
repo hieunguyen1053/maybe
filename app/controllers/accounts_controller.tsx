@@ -66,7 +66,7 @@ accountRoutes.get('/accounts',async(c)=>{
   const [accounts,syncing] = await Promise.all([
     c.env.COMPUTE.getByName('report').manualAccounts(),syncVisibility(c),
   ])
-  return render(c,'Accounts',<AccountsIndex accounts={accounts} syncing={syncing} />)
+  return render(c,'Accounts',<AccountsIndex accounts={accounts} syncing={syncing} locale={c.get('user').family_locale} />)
 })
 
 accountRoutes.post('/accounts/:id/sync', async (c) => {
@@ -112,9 +112,9 @@ accountRoutes.get('/accounts/:id', async (c) => {
   const type = account.type
   const subtitle = type==='property' ? propertyAddress(JSON.parse(account.details ?? '{}')) : undefined
   const selectedTab = c.req.query('tab')
-  const overview = type==='loan' ? <LoanOverview account={displayBalance} valuation={valuation} />
-    : type==='vehicle' ? <VehicleOverview account={displayBalance} valuation={valuation} />
-    : type==='property' ? <PropertyOverview account={displayBalance} valuation={valuation} /> : null
+  const overview = type==='loan' ? <LoanOverview account={displayBalance} valuation={valuation} locale={locale} />
+    : type==='vehicle' ? <VehicleOverview account={displayBalance} valuation={valuation} locale={locale} />
+    : type==='property' ? <PropertyOverview account={displayBalance} valuation={valuation} locale={locale} /> : null
   const holdings = <TurboFrame id={holdingsFrameId(account.id)} source={`/holdings?account_id=${account.id}`} refresh="morph">
     <Panel><p class="text-sm text-secondary">Loading holdings…</p></Panel></TurboFrame>
   const kind = accountables.find((item)=>item.type===type)!

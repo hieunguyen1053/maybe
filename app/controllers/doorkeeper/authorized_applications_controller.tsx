@@ -4,7 +4,7 @@ import type { Environment } from '../../../config/worker_types'
 import { rows, sql } from '../../models/application_record'
 import { AuthorizedApplicationsIndex, type AuthorizedOAuthApplication } from '../../views/doorkeeper/authorized_applications/index'
 import { OAuthLayout } from '../../views/layouts/doorkeeper/application'
-import { form, redirect } from '../application_controller'
+import { form, impersonationBanner, redirect } from '../application_controller'
 
 export const authorizedApplicationRoutes = new Hono<Environment>()
 const path = '/oauth/authorized_applications'
@@ -14,9 +14,9 @@ type Application = AuthorizedOAuthApplication & {
 }
 
 authorizedApplicationRoutes.get(path,async(c)=>{
-  const user = c.get('user')
+  const user = c.get('trueUser')??c.get('user')
   const applications = await rows<Application>(c.env.DB,`SELECT c.id,c.name,c.created_at,c.updated_at,c.owner_id,c.client_kind,
-    c.confidential,c.redirect_uri,c.scope FROM oauth_clients c
+    c.confidential,c.redirect_uri,COALESCE(c.scopes,c.scope) AS scope FROM oauth_clients c
     WHERE EXISTS(SELECT 1 FROM oauth_tokens t WHERE t.client_id=c.id AND t.user_id=? AND t.client_credentials=0)
     ORDER BY c.created_at NULLS LAST,c.id`,user.id)
   c.header('Vary','Accept')
@@ -31,7 +31,7 @@ authorizedApplicationRoutes.get(path,async(c)=>{
     }))
   }
   return c.html(<>{raw('<!doctype html>')}<OAuthLayout title="Your authorized applications" user={user}
-    notice={c.req.query('notice')?.slice(0,180)} nonce={c.get('secureHeadersNonce')}>
+    notice={c.req.query('notice')?.slice(0,180)} nonce={c.get('secureHeadersNonce')} topBanner={impersonationBanner(c)}>
     <AuthorizedApplicationsIndex applications={applications} />
   </OAuthLayout></>)
 })
@@ -39,7 +39,7 @@ authorizedApplicationRoutes.get(path,async(c)=>{
 authorizedApplicationRoutes.on(['DELETE','POST'],path+'/:id',async(c)=>{
   if (c.req.method==='POST'&&(await form(c))._method!=='delete') return c.notFound()
   const db = c.env.DB
-  const user = c.get('user').id
+  const user = (c.get('trueUser')??c.get('user')).id
   const app = c.req.param('id')
   if (!app) return c.notFound()
   await db.batch([

@@ -3,9 +3,9 @@ import { formatMoney, Money } from '../../../lib/money'
 import { budgetCategorySegments } from '../../models/budget_category'
 import { BudgetCategoryDonut } from './_budget_category_donut'
 
-export function BudgetCategoryRow({id,path,name,color,icon,actual,planned,currency,initialized,median}: {
-  id:string;path:string;name:string;color:string;icon:string;actual:InstanceType<typeof Money>;planned:InstanceType<typeof Money>
-  currency:string;initialized:boolean;median:string
+export function BudgetCategoryRow({id,path,name,color,icon,actual,planned,currency,initialized,median,locale='en'}: {
+  id:string;path:string;name:string;color:string;icon?:string;actual:InstanceType<typeof Money>;planned:InstanceType<typeof Money>
+  currency:string;initialized:boolean;median:string;locale?:string
 }) {
   const available = planned.minus(actual)
   const over = available.isNegative()
@@ -15,16 +15,20 @@ export function BudgetCategoryRow({id,path,name,color,icon,actual,planned,curren
     <a href={`${path}/budget_categories/${id}`} data-turbo-frame="drawer" class="group w-full p-4 flex items-center gap-3 bg-container">
       {initialized ? <div class="shrink-0 h-10 w-10 group-hover:scale-105 transition-all duration-300">
         <BudgetCategoryDonut name={name} color={color} icon={icon} segments={segments} />
-      </div> : <div class="flex h-8 w-8 shrink-0 items-center justify-center" style={`color:${color}`}>
-        <Icon name={safeIconName(icon)} color="current" /></div>}
-      <div class="min-w-0">
+      </div> : <div class="w-8 h-8 group-hover:scale-105 transition-all duration-300 rounded-full flex justify-center items-center" style={`color:${color}`}>
+        {icon ? <Icon name={safeIconName(icon)} color="current" /> : <span class="flex justify-center items-center shrink-0 w-6 h-6 rounded-full border text-center font-medium uppercase text-xs"
+          style={`background-color:color-mix(in oklab,${color} 10%,transparent);border-color:color-mix(in oklab,${color} 10%,transparent);color:${color}`}>
+          {Array.from(name)[0]?.toUpperCase()}
+        </span>}
+      </div>}
+      <div>
         <p class="text-sm font-medium text-primary">{name}</p>
-        {initialized ? <p class={`text-sm font-medium ${statusColor}`}>{formatMoney(available.abs(),currency)} {over?'over':'left'}</p>
-          : <p class="text-sm font-medium text-secondary">{formatMoney(median,currency)} avg</p>}
+        {initialized ? <p class={`text-sm font-medium ${statusColor}`}>{formatMoney(available.abs(),currency,{locale})} {over?'over':'left'}</p>
+          : <p class="text-sm font-medium text-secondary">{formatMoney(median,currency,{locale})} avg</p>}
       </div>
       <div class="ml-auto text-right">
-        <p class="text-sm font-medium text-primary">{formatMoney(actual,currency)}</p>
-        {initialized && <p class="text-sm text-secondary">from {formatMoney(planned,currency)}</p>}
+        <p class="text-sm font-medium text-primary">{formatMoney(actual,currency,{locale})}</p>
+        {initialized && <p class="text-sm text-secondary">from {formatMoney(planned,currency,{locale})}</p>}
       </div>
     </a>
   </TurboFrame>

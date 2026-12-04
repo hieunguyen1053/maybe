@@ -102,6 +102,23 @@ test('uses the Rails settings layout, nested preferences forms and the saved Bac
   expect(await (await web('/accounts',owner)).text()).toMatch(/data-ledger-updates-content="true"/)
 })
 
+test('uses the Rails email syntax for owner-provisioned members',async()=>{
+  const created=await submit('/settings/members',owner,'POST',new URLSearchParams({
+    name:'Local host member',email:'member@localhost',password:'simple-pass',
+  }))
+  expect(created.status).toBe(303)
+  const local=(await first<{id:string;email:string}>(env.DB,"SELECT id,email FROM users WHERE email='member@localhost'"))!
+  try {
+    expect(local.email).toBe('member@localhost')
+    const invalid=await submit('/settings/members',owner,'POST',new URLSearchParams({
+      name:'Invalid host member',email:'member@-host.test',password:'simple-pass',
+    }))
+    expect(invalid.status).toBe(422)
+  } finally {
+    await sql(env.DB,'DELETE FROM users WHERE id=?',local.id).run()
+  }
+})
+
 test('opens the original self-hosted Feedback destinations in the Settings layout',async()=>{
   expect((await web('/feedback','')).headers.get('Location')).toBe('/sessions/new')
   const response=await web('/feedback',member)

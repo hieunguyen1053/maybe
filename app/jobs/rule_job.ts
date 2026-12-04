@@ -54,6 +54,7 @@ function directStatements(db:D1Database,job:RuleQueueJob,action:RuleAction,entri
   const lease = [job.id,job.lease] as const
   const selection = `id IN (SELECT value FROM json_each(?)) AND ${ownsJob}`
   const now = new Date().toISOString()
+  // Rails' enrich_attribute checks locks again, so even re-apply leaves locked fields unchanged.
   if (action.kind==='tag') {
     const eligible = `tag_locked=0 AND ${selection} AND NOT (
       (SELECT COUNT(*) FROM entry_tags current_tags WHERE current_tags.entry_id=entries.id)=1

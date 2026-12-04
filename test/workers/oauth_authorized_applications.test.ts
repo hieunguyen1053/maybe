@@ -116,9 +116,14 @@ test('lists and revokes only personal authorizations, preserving other users and
   const mobileListing=await (await request('/oauth/authorized_applications.json',member)).json<Record<string,unknown>[]>()
   expect(mobileListing).toHaveLength(1)
   expect(mobileListing[0]).toMatchObject({name:'Mobile App - fixture-phone',uid:expect.any(String)})
-  expect((await json('/api/v1/auth/refresh',{refresh_token:mobile.refresh_token,device:{...device,device_id:'different-phone'}})).status).toBe(401)
-  expect((await json('/api/v1/auth/refresh',{refresh_token:other.refresh_token,device})).status).toBe(401)
-  const mobileRotated=await json('/api/v1/auth/refresh',{refresh_token:mobile.refresh_token,device})
+  const mobileWithUnregisteredDevice=await json('/api/v1/auth/refresh',{
+    refresh_token:mobile.refresh_token,device:{...device,device_id:'different-phone'},
+  })
+  expect(mobileWithUnregisteredDevice.status,'Rails refreshes the token even when the supplied device is not registered').toBe(200)
+  const mobileAfterUnregisteredDevice=await token(mobileWithUnregisteredDevice)
+  expect((await json('/api/v1/auth/refresh',{refresh_token:other.refresh_token,device})).status,
+    'Rails does not bind the mobile refresh action to a mobile client').toBe(200)
+  const mobileRotated=await json('/api/v1/auth/refresh',{refresh_token:mobileAfterUnregisteredDevice.refresh_token,device})
   expect(mobileRotated.status,'refresh the token for the registered device').toBe(200)
   const mobileId=String(mobileListing[0].uid)
   const result=await form('/oauth/authorized_applications/'+mobileId,{_method:'delete'},member)

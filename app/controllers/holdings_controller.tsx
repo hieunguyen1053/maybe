@@ -35,7 +35,7 @@ holdingRoutes.get('/holdings', async (c) => {
   })
   const averageCosts = await holdingAverageCosts(db, account, positions, day)
   c.header('Cache-Control', 'no-store')
-  return c.html(<HoldingsIndex account={account} positions={positions} averageCosts={averageCosts} />)
+  return c.html(<HoldingsIndex account={account} positions={positions} averageCosts={averageCosts} locale={c.get('user').family_locale} />)
 })
 
 async function findHolding(c: AppContext, key: string, legacyAccountId?: string) {

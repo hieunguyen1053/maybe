@@ -6,10 +6,17 @@ import type { Bindings } from '../../config/worker_types'
 import { familyToday, first, sql } from '../../app/models/application_record'
 import { bulkTransactions, insertEntry, saveAccount, saveLabel, saveTransaction } from '../../app/models/ledger'
 import { shiftDate } from '../../app/models/period'
+import { apiDate } from '../../app/controllers/api/v1/request_params'
 
 const env = workerEnv as unknown as Bindings & {TEST_MIGRATIONS:Parameters<typeof applyD1Migrations>[1]}
 const app = (workerExports as unknown as {default:Fetcher}).default
 const host = 'http://transactions-filters.test'
+
+test('accepts the compact and year-first named dates Rails Date.parse accepts',()=>{
+  expect(apiDate('20241231')).toBe('2024-12-31')
+  expect(apiDate('2024 December 31')).toBe('2024-12-31')
+  expect(apiDate('2024-Jan-2')).toBe('2024-01-02')
+})
 
 test('matches Rails amount boundaries, name filters and tag counts on the transaction list',async()=>{
   const db = env.DB

@@ -1,15 +1,37 @@
 import type { Context } from 'hono'
 import { raw } from 'hono/html'
 import type { Child } from 'hono/jsx'
-import { InputError, sql } from '../models/application_record'
+import { first, InputError, sql } from '../models/application_record'
 import { visibleSyncs } from '../models/sync'
 import type { Environment } from '../../config/worker_types'
 import { Page } from '../views/layouts/application'
 import { SettingsLayout } from '../views/layouts/settings'
 import { WizardLayout, type WizardNavigation } from '../views/layouts/wizard'
 import { isSettingsPage } from '../views/settings/_settings_nav'
+import { ImpersonationBanners } from '../views/impersonation/banners'
 
 export type AppContext = Context<Environment>
+export type FlashKind = 'notice' | 'alert'
+
+export async function storeFlash(c: AppContext, message: string, kind: FlashKind = 'notice') {
+  await sql(c.env.DB, "UPDATE sessions SET settings=json_set(settings,'$.rails_flash',json(?)) WHERE digest=?",
+    JSON.stringify({ message, kind }), c.get('sessionDigest')).run()
+}
+
+export async function consumeFlash(c: AppContext) {
+  const stored = await first<{ message: string | null; kind: FlashKind | null }>(c.env.DB,
+    "SELECT json_extract(settings,'$.rails_flash.message') AS message,json_extract(settings,'$.rails_flash.kind') AS kind FROM sessions WHERE digest=?",
+    c.get('sessionDigest'))
+  if (!stored?.message) return undefined
+  await sql(c.env.DB, "UPDATE sessions SET settings=json_remove(settings,'$.rails_flash') WHERE digest=? AND json_extract(settings,'$.rails_flash.message')=?",
+    c.get('sessionDigest'), stored.message).run()
+  return { message: stored.message, kind: stored.kind ?? 'notice' }
+}
+
+export async function redirectWithFlash(c: AppContext, path: string, message: string, kind: FlashKind = 'notice') {
+  await storeFlash(c, message, kind)
+  return c.redirect(path, 303)
+}
 
 export function syncVisibility(c:AppContext) {
   const pending = c.get('syncVisibility') ?? visibleSyncs(c.env.DB)
@@ -17,33 +39,44 @@ export function syncVisibility(c:AppContext) {
   return pending
 }
 
+export function impersonationBanner(c:AppContext) {
+  const trueUser=c.get('trueUser')
+  const state=c.get('impersonation')
+  return trueUser&&state?<ImpersonationBanners trueUser={trueUser} state={state} />:undefined
+}
+
 export async function render(c: AppContext, title: string, content: Child, status: 200 | 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503 = 200, options: {
-  frame?: 'modal' | 'drawer'; sidebar?: boolean; rightPanel?: Child; wizard?:WizardNavigation
+  frame?: 'modal' | 'drawer'; sidebar?: boolean; rightPanel?: Child; wizard?:WizardNavigation; flash?:string; flashError?:boolean
 } = {}) {
   c.header('Cache-Control', 'no-store')
   const user = c.get('user')
   const alert = c.req.query('alert')
-  const flash = (alert??c.req.query('notice'))?.slice(0,180)
+  const queryNotice = c.req.query('notice')
+  const pendingFlash = user ? await consumeFlash(c) : undefined
+  const flash = (alert ?? queryNotice ?? options.flash ?? pendingFlash?.message)?.slice(0, 180)
+  const flashError = alert !== undefined ? true : queryNotice !== undefined ? false :
+    options.flash !== undefined ? Boolean(options.flashError) : pendingFlash?.kind === 'alert'
   const categoryId=c.req.query('cta_category_id')
   const categoryName=c.req.query('cta_category_name')
   const cta=categoryId&&categoryName?{categoryId,categoryName}:undefined
+  const topBanner=user?impersonationBanner(c):undefined
   if (options.frame && c.req.header('turbo-frame') === options.frame) return c.html(<>{content}</>, status)
-  if (user && options.wizard) return c.html(<>{raw('<!doctype html>')}<WizardLayout user={user} title={title}
-    nonce={c.get('secureHeadersNonce')} alert={flash} alertIsError={Boolean(alert)} {...options.wizard}>{content}</WizardLayout></>,status)
+  if (user && options.wizard) return c.html(<>{raw('<!doctype html>')}<WizardLayout user={user} sessionId={c.get('sessionId')} title={title}
+    nonce={c.get('secureHeadersNonce')} alert={flash} alertIsError={flashError} topBanner={topBanner} {...options.wizard}>{content}</WizardLayout></>,status)
   if (user && !options.frame && isSettingsPage(c.req.path)) {
     const returnTo = returnPath(c.req.query('return_to'))
     if (returnTo && returnTo!==c.get('previousPath'))
       await sql(c.env.DB,"UPDATE sessions SET settings=json_set(settings,'$.return_to',?) WHERE digest=?",returnTo,c.get('sessionDigest')).run()
-    return c.html(<>{raw('<!doctype html>')}<SettingsLayout title={title} user={user} path={c.req.path}
-      previous={returnTo??returnPath(c.get('previousPath'))??'/'} flash={flash} flashError={Boolean(alert)} nonce={c.get('secureHeadersNonce')}
-      revision={c.get('ledgerRevision')}>{content}</SettingsLayout></>,status)
+    return c.html(<>{raw('<!doctype html>')}<SettingsLayout title={title} user={user} sessionId={c.get('sessionId')} path={c.req.path}
+      previous={returnTo??returnPath(c.get('previousPath'))??'/'} flash={flash} flashError={flashError} nonce={c.get('secureHeadersNonce')}
+      revision={c.get('ledgerRevision')} topBanner={topBanner}>{content}</SettingsLayout></>,status)
   }
   const [sidebar,syncs] = user && status < 500 && options.sidebar !== false
     ? await Promise.all([c.env.COMPUTE.getByName('report').report(),syncVisibility(c)]) : []
-  return c.html(<>{raw('<!doctype html>')}<Page title={title} user={user} path={c.req.path} fullPath={c.req.path+new URL(c.req.url).search} frame={options.frame}
-    flash={flash} flashError={Boolean(alert)} nonce={c.get('secureHeadersNonce')} accounts={sidebar?.accounts} householdCurrency={sidebar?.currency}
+  return c.html(<>{raw('<!doctype html>')}<Page title={title} user={user} sessionId={c.get('sessionId')} path={c.req.path} fullPath={c.req.path+new URL(c.req.url).search} frame={options.frame}
+    flash={flash} flashError={flashError} nonce={c.get('secureHeadersNonce')} accounts={sidebar?.accounts} householdCurrency={sidebar?.currency}
     sidebarTab={c.get('sidebarTab')} ledgerRevision={c.get('ledgerRevision')} syncingAccounts={syncs?.accountIds}
-    cta={cta} rightPanel={options.rightPanel}>{content}</Page></>, status)
+    cta={cta} rightPanel={options.rightPanel} topBanner={topBanner}>{content}</Page></>, status)
 }
 
 export function redirect(c: AppContext, path: string, message?: string) {

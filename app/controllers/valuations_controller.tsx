@@ -85,7 +85,7 @@ async function confirmation(c: AppContext, data: ValuationFields, existing?: Ent
       {existing ? <input type="hidden" name="_method" value="patch" /> : <input type="hidden" name="entry[account_id]" value={account.id} />}
       <input type="hidden" name="entry[date]" value={day} />
       <input type="hidden" name="entry[amount]" value={amount} />
-      <ConfirmationContents account={account} day={day} amount={amount} cash={cash} updating={Boolean(existing)} />
+      <ConfirmationContents account={account} day={day} amount={amount} cash={cash} updating={Boolean(existing)} locale={c.get('user').family_locale} />
       <Buttonish type="submit" classes="w-full justify-center">{existing ? 'Update' : 'Confirm'}</Buttonish>
     </form>
   </Dialog>,200,{frame:'modal'})
@@ -164,7 +164,7 @@ valuationRoutes.on(['PUT','PATCH','POST'],'/valuations/:id',async(c)=>{
     const updated = await valuationEntry(c,entry.id)
     return c.html(<>
       <turbo-stream action="replace" target={`header_entry_${entry.id}`}><template><ValuationHeader entry={updated} locale={c.get('user').family_locale} /></template></turbo-stream>
-      <turbo-stream action="replace" target={`entry_${entry.id}`}><template><ValuationRow entry={updated} /></template></turbo-stream>
+      <turbo-stream action="replace" target={`entry_${entry.id}`}><template><ValuationRow entry={updated} locale={c.get('user').family_locale} /></template></turbo-stream>
     </>,200,streamHeaders)
   }
   return redirect(c,backPath(c,`/accounts/${accountId}`),'Entry updated')

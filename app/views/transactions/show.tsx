@@ -3,7 +3,7 @@ import { Toggle } from '../../components/DS/toggle'
 import { Money } from '../../../lib/money'
 import { TransactionHeader } from './_header'
 import type { Account, Category, Entry, Merchant, Tag } from '../../models/ledger'
-import { isTransferTransaction } from '../../models/transaction'
+import { isTransferTransaction, transactionAccountChangeRestriction } from '../../models/transaction'
 import { Field, MoneyField, Notice, Select, accountOptions, itemOptions, resourceDeletionConfirm } from '../layouts/application'
 
 export function TransactionAccountModal({ entry, accounts, error }: {
@@ -38,6 +38,8 @@ export function TransactionShow({ entry, accounts, categories, tags, merchants, 
   const nested = <><input type="hidden" name="entry[entryable_type]" value="Transaction" />
     <input type="hidden" name="entry[entryable_attributes][id]" value={entry.transaction_id??entry.id} /></>
   const tagsInForm = Array.isArray(draft?.tag_ids)?draft.tag_ids:selectedTags
+  const displayedAccounts = itemOptions(accounts)
+  if (!accounts.some(({ id }) => id === entry.account_id)) displayedAccounts.push({value:entry.account_id,label:entry.account_name})
   const summary = 'cursor-pointer px-3 py-2 rounded-xl bg-surface text-sm font-medium'
   const auto = {'data-auto-submit-form-target':'auto'}
 
@@ -66,8 +68,10 @@ export function TransactionShow({ entry, accounts, categories, tags, merchants, 
           <input type="hidden" name="_method" value="patch" />
           {nested}
           {!transfer&&<><div class="flex items-end gap-2"><div class="min-w-0 grow">
-            <Select label="Account" name="entry[account]" options={itemOptions(accounts)} selected={entry.account_id} disabled />
-          </div><Buttonish href={`${action}/account/edit`} frame="modal" variant="outline">Change account</Buttonish></div>
+            <Select label="Account" name="entry[account]" options={displayedAccounts} selected={entry.account_id} disabled />
+          </div>{!transactionAccountChangeRestriction(entry) &&
+            <Buttonish href={`${action}/account/edit`} frame="modal" variant="outline">Change account</Buttonish>}
+          </div>
           <Select label="Merchant" name="entry[entryable_attributes][merchant_id]" placeholder="(none)"
             options={itemOptions(merchants)} selected={value('merchant_id',entry.merchant_id)} {...auto} />
           <input type="hidden" name="entry[entryable_attributes][tag_ids][]" value="" />

@@ -3,8 +3,8 @@ import type { Environment } from '../../config/worker_types'
 import { amountKey, Money } from '../../lib/money'
 import { familyCurrency, first, InputError, rows } from '../models/application_record'
 import { incomeStatementForPeriod } from '../models/income_statement'
-import { budgetMonthName, budgetParam, categoryBudgetEstimates, openBudget, uncategorizedBudgetCategoryId, type Budget } from '../models/budget'
-import { allocationSummary, budgetCategories, budgetCategorySegments, budgetCategorySpending, findBudgetCategory, maxBudgetAllocation, updateBudgetCategory, type BudgetCategory } from '../models/budget_category'
+import { budgetMonthName, budgetParam, categoryBudgetEstimates, findBudget, openBudget, uncategorizedBudgetCategoryId, type Budget } from '../models/budget'
+import { allocationSummary, budgetCategories, budgetCategorySegments, budgetCategorySpending, familyBudgetCategory, maxBudgetAllocation, updateBudgetCategory, type BudgetCategory } from '../models/budget_category'
 import { budgetAllocationErrorId, budgetAllocationInputId } from '../views/budget_categories/_budget_category_form'
 import { BudgetAllocationProgress, BudgetAllocationWizard, budgetAllocationProgressId, ConfirmAllocation, confirmAllocationId, UnallocatedBudget, unallocatedBudgetId } from '../views/budget_categories/index'
 import { BudgetCategoryShow, type BudgetRecentTransaction } from '../views/budget_categories/show'
@@ -26,10 +26,10 @@ async function recentTransactions(db:D1Database,budget:Budget,category?:BudgetCa
     rows<BudgetRecentTransaction>(db,`SELECT e.id,e.date,e.name,e.amount,e.currency FROM ledger e JOIN visible_accounts a ON a.id=e.account_id
       WHERE a.family_id=(SELECT family_id FROM family_preferences WHERE id=1) AND a.status IN ('active','draft')
         AND e.kind IN ('transaction','transfer') AND e.date BETWEEN ? AND ? AND ${filter}
-        AND e.amount_key ${comparison} ? ORDER BY e.date DESC,e.amount_key ${direction},e.id DESC LIMIT 3`,
+        AND e.amount_key ${comparison} ? ORDER BY e.date DESC,e.amount_key ${direction} LIMIT 3`,
     budget.start_date,budget.end_date,...args,amountKey('0'))))
   return groups.flat().sort((left,right)=>right.date.localeCompare(left.date) ||
-    new Money(right.amount).abs().cmp(new Money(left.amount).abs()) || right.id.localeCompare(left.id)).slice(0,3)
+    new Money(right.amount).abs().cmp(new Money(left.amount).abs())).slice(0,3)
 }
 
 async function allocationWizard(c:AppContext,budget:Budget,categories:BudgetCategory[],error?:{id:string;message:string}) {
@@ -39,7 +39,7 @@ async function allocationWizard(c:AppContext,budget:Budget,categories:BudgetCate
   ])
   const summary = allocationSummary(budget,categories)
   return render(c,'Edit budget categories',<BudgetAllocationWizard budget={budget} categories={categories} hasCategories={Boolean(anyCategory)}
-    summary={summary} estimates={estimates} currency={currency} error={error} />,error?422:200,
+    summary={summary} estimates={estimates} currency={currency} locale={c.get('user').family_locale} error={error} />,error?422:200,
     {wizard:budgetWizardNavigation(budget,'categories',summary.valid)})
 }
 
@@ -52,39 +52,43 @@ budgetCategoryRoutes.get(`${categoryPath}/:id`,async(c)=>{
   const db = c.env.DB
   const {budget} = await openBudget(db,c.req.param('month_year'))
   const id = c.req.param('id')
-  const uncategorized = id===uncategorizedBudgetCategoryId || id==='uncategorized'
+  const uncategorized = id===uncategorizedBudgetCategoryId
   const categories = await budgetCategories(db,budget.month)
-  const category = uncategorized?undefined:findBudgetCategory(categories,id)
-  if (!uncategorized && !category) return c.notFound()
+  const storedCategory = uncategorized?null:await familyBudgetCategory(db,id)
+  if (!uncategorized && !storedCategory) return c.notFound()
+  const category=storedCategory??undefined
 
+  const categoryBudget=category?await findBudget(db,category.month):budget
+  if(!categoryBudget) return c.notFound()
+  const categoryBudgets=category?.month===budget.month?categories:await budgetCategories(db,categoryBudget.month)
   const estimateId = category?.id??uncategorizedBudgetCategoryId
   const [actuals,estimates,recent] = await Promise.all([
-    incomeStatementForPeriod(db,budget.start_date,budget.end_date),categoryBudgetEstimates(db,[estimateId]),recentTransactions(db,budget,category),
+    incomeStatementForPeriod(db,categoryBudget.start_date,categoryBudget.end_date),categoryBudgetEstimates(db,[estimateId]),recentTransactions(db,budget,category),
   ])
   const title = category?.name??'Uncategorized'
   const color = category?.color??'#737373'
   const actual = budgetCategorySpending(category?.id??null,actuals.expenses.byId)
-  const unallocated = allocationSummary(budget,categories).remaining
+  const unallocated = allocationSummary(categoryBudget,categoryBudgets).remaining
   const planned = new Money(category?.amount??(unallocated.isNegative()?'0':unallocated.toFixed()))
   const segments = budgetCategorySegments(category?.allocationId??uncategorizedBudgetCategoryId,color,actual,planned.minus(actual))
   const query = new URLSearchParams({'q[start_date]':budget.start_date,'q[end_date]':budget.end_date,'q[categories][]':title})
-  return render(c,title,<BudgetCategoryShow title={title} color={color} icon={category?.icon??'circle-dashed'} month={budgetMonthName(budget.month,'short')} currency={category?.currency??actuals.currency}
-    initialized={Boolean(budget.initialized)} actual={actual.toFixed()} budgeted={planned.toFixed()}
+  return render(c,title,<BudgetCategoryShow title={title} color={color} icon={category?.icon??'circle-dashed'} month={budgetMonthName(categoryBudget.month,'short')} currency={category?.currency??actuals.currency}
+    initialized={Boolean(categoryBudget.initialized)} actual={actual.toFixed()} budgeted={planned.toFixed()}
     average={estimates.get(estimateId)?.average??'0'} median={estimates.get(estimateId)?.median??'0'}
-    segments={segments} recent={recent} transactionsUrl={'/transactions?'+query.toString()} />,200,{frame:'drawer'})
+    segments={segments} recent={recent} transactionsUrl={'/transactions?'+query.toString()} locale={c.get('user').family_locale} />,200,{frame:'drawer'})
 })
 
 budgetCategoryRoutes.on(['PUT','PATCH','POST'],`${categoryPath}/:id`,async(c)=>{
   const db = c.env.DB
   const {budget} = await openBudget(db,c.req.param('month_year'))
   const categories = await budgetCategories(db,budget.month)
-  const category = findBudgetCategory(categories,c.req.param('id'))
+  const category = await familyBudgetCategory(db,c.req.param('id'))
   if (!category) return c.notFound()
   const data = await budgetParams(c,'budget_category')
   const wantsStream = c.req.header('Accept')?.includes(stream)
   const errorId = budgetAllocationErrorId(category.allocationId)
   try {
-    await updateBudgetCategory(db,budget,category,data.budgeted_spending)
+    await updateBudgetCategory(db,category,data.budgeted_spending)
   } catch (error) {
     if (!(error instanceof InputError) || error.status!==422 || c.req.header('Accept')?.includes('application/json')) throw error
     if (wantsStream) return c.html(<turbo-stream action="update" target={errorId}><template><Notice message={error.message} error /></template></turbo-stream>,422,streamHeaders)
@@ -97,13 +101,14 @@ budgetCategoryRoutes.on(['PUT','PATCH','POST'],`${categoryPath}/:id`,async(c)=>{
     budgetCategories(db,budget.month),categoryBudgetEstimates(db,[uncategorizedBudgetCategoryId]),familyCurrency(db),
   ])
   const summary = allocationSummary(budget,latest)
-  const affected = latest.filter((item)=>item.id!==category.id && item.parent_id===(category.parent_id??category.id))
+  const categoryMonth = category.month===budget.month ? latest : await budgetCategories(db,category.month)
+  const affected = categoryMonth.filter((item)=>item.id!==category.id && item.parent_id===(category.parent_id??category.id))
   return c.html(<>
     <turbo-stream action="replace" target={budgetAllocationProgressId(budget.id)}><template>
-      <BudgetAllocationProgress budget={budget} summary={summary} />
+      <BudgetAllocationProgress budget={budget} summary={summary} locale={c.get('user').family_locale} />
     </template></turbo-stream>
     <turbo-stream action="replace" target={unallocatedBudgetId(budget.id)}><template>
-      <UnallocatedBudget budget={budget} summary={summary} currency={currency} average={estimates.get(uncategorizedBudgetCategoryId)?.average??'0'} />
+      <UnallocatedBudget budget={budget} summary={summary} currency={currency} locale={c.get('user').family_locale} average={estimates.get(uncategorizedBudgetCategoryId)?.average??'0'} />
     </template></turbo-stream>
     <turbo-stream action="replace" target={confirmAllocationId(budget.id)}><template>
       <ConfirmAllocation budget={budget} path={path} summary={summary} />

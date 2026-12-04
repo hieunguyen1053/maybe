@@ -1,8 +1,9 @@
 import { InputError, first, required, rows, sql, touchLedger } from '../application_record'
-import { accountIdLength, getEntry, type Account, type Entry } from '../ledger'
+import { accountIdLength, getAccount, getEntry, type Account, type Entry } from '../ledger'
 import { amountKey, Money } from '../../../lib/money'
 import { shiftDate } from '../period'
 import { commitAccountWrites } from '../sync'
+import { transferPaymentKind } from './attributes'
 import type { JobQueue } from '../../jobs/dispatch'
 
 const currentFamily = '(SELECT family_id FROM family_preferences WHERE id=1)'
@@ -10,20 +11,15 @@ type MatchAccount = Pick<Account, 'id' | 'name' | 'type' | 'classification'>
 export type TransferMatchEntry = Entry & { account_name: string; account_type: Account['type']; account_classification: Account['classification'] }
 
 export async function transferMatchEntry(db: D1Database, id: string) {
-  const entry = await first<TransferMatchEntry>(db, `SELECT e.*,a.name AS account_name,a.type AS account_type,a.classification AS account_classification
-    FROM ledger e JOIN visible_accounts a ON a.id=e.account_id
-    WHERE e.id=? AND a.family_id=${currentFamily} AND e.kind IN ('transaction','transfer')`, id)
-  if (!entry) throw new InputError('Transaction not found.', 404)
-  return entry
+  const entry=await getEntry(db,id)
+  if(entry.kind!=='transaction'&&entry.kind!=='transfer') throw new InputError('Transaction not found.',404)
+  const account=await getAccount(db,entry.account_id)
+  return {...entry,account_name:account.name,account_type:account.type,account_classification:account.classification}
 }
 
 export function transferMatchAccounts(db: D1Database, entry: Entry) {
   return rows<MatchAccount>(db, `SELECT id,name,type,classification FROM visible_accounts WHERE family_id=${currentFamily}
     AND id<>? AND status IN ('active','draft') ORDER BY name COLLATE NOCASE`, entry.account_id)
-}
-
-function paymentKind(type: string, classification: string) {
-  return type === 'loan' ? 'loan_payment' : classification === 'liability' ? 'cc_payment' : 'funds_movement'
 }
 
 export async function transferCandidates(db: D1Database, entry: Entry) {
@@ -48,7 +44,7 @@ export async function transferCandidates(db: D1Database, entry: Entry) {
       AND e.date BETWEEN ? AND ? AND ${signFilter}
       AND ((e.currency=? AND e.amount_key=?) OR (e.currency!=? AND r.rate IS NOT NULL
         AND ${convertedRatio} BETWEEN 0.949 AND 1.051))
-    ORDER BY ABS(julianday(e.date)-julianday(?)),e.date,e.id`,
+    ORDER BY ABS(julianday(e.date)-julianday(?))`,
     ...rateArgs,entry.id,entry.account_id,shiftDate(entry.date,-4),shiftDate(entry.date,4),
     entry.currency,amountKey(new Money(entry.amount).negated().toFixed()),entry.currency,entry.amount,entry.date)
   return candidates.filter((candidate) => {
@@ -97,7 +93,7 @@ async function autoMatchPairs(db:D1Database,sync?:SyncMatch) {
       )
       AND NOT EXISTS(SELECT 1 FROM transfers t WHERE t.id=i.transfer_id OR t.id=o.transfer_id)
       AND NOT EXISTS(SELECT 1 FROM rejected_transfers r WHERE r.inflow_entry_id=i.id AND r.outflow_entry_id=o.id)
-    ORDER BY ABS(julianday(i.date)-julianday(o.date)),i.date,o.date,i.id,o.id`,...(sync?[sync.familyId]:[]))
+    ORDER BY ABS(julianday(i.date)-julianday(o.date))`,...(sync?[sync.familyId]:[]))
   const used = new Set<string>()
   let pending: D1PreparedStatement[] = []
   for (const pair of pairs) {
@@ -112,7 +108,7 @@ async function autoMatchPairs(db:D1Database,sync?:SyncMatch) {
     used.add(pair.inflow_id); used.add(pair.outflow_id)
     const id=crypto.randomUUID()
     const prefix=pair.to_classification==='liability'?'Payment':'Transfer'
-    const paymentType=paymentKind(pair.from_type,pair.from_classification)
+    const paymentType=transferPaymentKind(pair.from_type,pair.from_classification)
     pending.push(
       sql(db, `INSERT INTO transfers(id,name,date,status,source,payment_type,inflow_entry_id,outflow_entry_id)
         SELECT ?,?,?,'pending','match',?,?,? WHERE (
@@ -179,7 +175,7 @@ export async function matchTransfer(db: D1Database, source: TransferMatchEntry, 
   if (inflow.date < shiftDate(outflow.date, -4) || inflow.date > shiftDate(outflow.date, 4))
     throw new InputError('Must be within 4 days.')
   const id = crypto.randomUUID()
-  const paymentType = paymentKind(outflow.account_type, outflow.account_classification)
+  const paymentType = transferPaymentKind(outflow.account_type, outflow.account_classification)
   const prefix = inflow.account_classification === 'liability' ? 'Payment' : 'Transfer'
   const [matched] = await commitAccountWrites(db,[
     sql(db, `INSERT INTO transfers(id,name,date,status,source,payment_type,inflow_entry_id,outflow_entry_id)
@@ -195,9 +191,8 @@ export async function matchTransfer(db: D1Database, source: TransferMatchEntry, 
 
 export async function createTransferMatch(db: D1Database, source: TransferMatchEntry, targetId: unknown, queue?:JobQueue) {
   if (source.transfer_id) throw matchConflict()
-  const target = await first<MatchAccount>(db, `SELECT id,name,type,classification FROM visible_accounts WHERE id=? AND family_id=${currentFamily}`,
-    required(targetId,'Target account',accountIdLength))
-  if (!target) throw new InputError('Account not found.', 404)
+  const targetAccount=await getAccount(db,required(targetId,'Target account',accountIdLength))
+  const target:MatchAccount=targetAccount
   if (target.id === source.account_id) throw new InputError('Select a different account.')
 
   const id = crypto.randomUUID()
@@ -205,7 +200,7 @@ export async function createTransferMatch(db: D1Database, source: TransferMatchE
   const outgoing = new Money(source.amount).gt(0)
   const from = outgoing ? { type:source.account_type, classification:source.account_classification } : target
   const to = outgoing ? target : { name:source.account_name, classification:source.account_classification }
-  const paymentType = paymentKind(from.type, from.classification)
+  const paymentType = transferPaymentKind(from.type, from.classification)
   const prefix = to.classification === 'liability' ? 'Payment' : 'Transfer'
   const amount = new Money(source.amount).negated().toFixed()
   const [matched] = await commitAccountWrites(db,[

@@ -1,13 +1,13 @@
 import { Hono } from 'hono'
 import type { Environment } from '../../config/worker_types'
 import { enqueueHouseholdMaintenance } from '../jobs/application_job'
-import { InputError } from '../models/application_record'
+import { InputError, sql } from '../models/application_record'
 import { deactivateUser } from '../models/user/deactivation'
 import { avatarData, avatarLimit, type Avatar } from '../models/user/avatar'
 import { selectedOnboardingGoals, type OnboardingUpdate } from '../models/user/onboarding'
 import { updateUserProfile } from '../models/user/profile'
 import { emailAddress, resetMember, signOut } from './concerns/authentication'
-import { form, jsonObject, redirect, redirectAlert, type AppContext } from './application_controller'
+import { backPath, form, jsonObject, redirect, redirectAlert, type AppContext } from './application_controller'
 
 export const userRoutes = new Hono<Environment>()
 
@@ -21,7 +21,18 @@ async function userParams(c:AppContext):Promise<{user:Fields;family:Fields;avata
     return {user,family:record(user.family_attributes)}
   }
   const multipart = c.req.header('Content-Type')?.includes('multipart/form-data')
-  const data = await form(c,multipart?avatarLimit+32_000:undefined)
+  let data:Record<string,string|string[]>
+  let multipartData:FormData|undefined
+  if (multipart) {
+    if ((await c.req.raw.clone().arrayBuffer()).byteLength>avatarLimit+32_000) throw new InputError('Request is too large.',413)
+    multipartData=await c.req.formData()
+    data={}
+    for (const [key,value] of multipartData) {
+      if (typeof value!=='string') continue
+      const previous=data[key]
+      data[key]=Array.isArray(previous)?[...previous,value]:previous===undefined?value:[previous,value]
+    }
+  } else data=await form(c)
   const user:Fields = {}, family:Fields = {}
   for (const [key,value] of Object.entries(data)) {
     if (typeof value!=='string') continue
@@ -34,15 +45,14 @@ async function userParams(c:AppContext):Promise<{user:Fields;family:Fields;avata
     }
   }
   user.goals = data['user[goals][]']??user.goals
-  const upload = multipart?(await c.req.formData()).get('user[profile_image]'):null
-  if (upload instanceof File && upload.size>avatarLimit) throw new InputError('Image must be smaller than 300 KB.',413)
+  const upload = multipartData?.get('user[profile_image]')
+  if (upload instanceof File && upload.size>avatarLimit) throw new InputError('Image must be 10 MB or smaller.',422)
   const avatar = upload instanceof File&&upload.size ? avatarData(await upload.arrayBuffer(),upload.type) : undefined
   return {user,family,avatar}
 }
 
 userRoutes.on(['PATCH','PUT','POST'],'/users/:id', async(c)=>{
   const actor = c.get('user')
-  if (actor.id!==c.req.param('id')) return c.notFound()
   const {user,family,avatar} = await userParams(c)
   const email = typeof user.email==='string' ? emailAddress(user.email) : actor.email
   const destination = user.redirect_to
@@ -63,6 +73,48 @@ userRoutes.on(['PATCH','PUT','POST'],'/users/:id', async(c)=>{
   }
 })
 
+userRoutes.on(['PATCH', 'POST'], '/users/:id/rule_prompt_settings', async (c) => {
+  const user = c.get('user')
+  const contentType = c.req.header('content-type')?.split(';')[0].trim().toLowerCase()
+  let data: Record<string, unknown>
+  if (contentType === 'application/json') {
+    const body = await jsonObject(c)
+    if (!body.user || typeof body.user !== 'object' || Array.isArray(body.user)) throw new InputError('Required parameters are missing or invalid.', 400)
+    data = body.user as Record<string, unknown>
+  } else {
+    const fields = await form(c)
+    data = {}
+    let userRoot = false
+    for (const [key, value] of Object.entries(fields)) {
+      if (key === 'user') userRoot = true
+      const nested = /^user\[([^\]]+)\]$/.exec(key)
+      if (nested) { userRoot = true; data[nested[1]] = value }
+    }
+    if (!userRoot) throw new InputError('Required parameters are missing or invalid.', 400)
+  }
+  const updates: string[] = []
+  const values: (string | number | null)[] = []
+  if (Object.hasOwn(data, 'rule_prompt_dismissed_at')) {
+    const submitted = data.rule_prompt_dismissed_at
+    const timestamp = Array.isArray(submitted) ? submitted.at(-1) : submitted
+    const parsed = typeof timestamp === 'string' && timestamp.trim() ? Date.parse(timestamp) : Number.NaN
+    updates.push('rule_prompt_dismissed_at=?')
+    values.push(Number.isFinite(parsed) ? new Date(parsed).toISOString() : null)
+  }
+  if (Object.hasOwn(data, 'rule_prompts_disabled')) {
+    const submitted = data.rule_prompts_disabled
+    const disabled = Array.isArray(submitted) ? submitted.at(-1) : submitted
+    updates.push('rule_prompts_disabled=?')
+    values.push(disabled === false || typeof disabled === 'string' && ['0', 'f', 'false', 'off'].includes(disabled.trim().toLowerCase()) ? 0 : 1)
+  }
+  if (updates.length) await sql(c.env.DB, `UPDATE users SET ${updates.join(',')} WHERE id=?`, ...values, user.id).run()
+  if (c.req.header('Accept')?.includes('text/vnd.turbo-stream.html')) {
+    return c.html(<turbo-stream action="update" target="cta"><template></template></turbo-stream>, 200,
+      { 'Content-Type': 'text/vnd.turbo-stream.html; charset=UTF-8', Vary: 'Accept' })
+  }
+  return redirect(c, backPath(c, '/settings/profile'))
+})
+
 userRoutes.on(['POST','DELETE'],'/users/:id/reset',async(c)=>{
   const id = c.req.param('id')
   const user = c.get('user')
@@ -78,14 +130,9 @@ userRoutes.on(['POST','DELETE'],'/users/:id/reset',async(c)=>{
   return redirect(c,'/settings/members','Password reset and active sessions revoked.')
 })
 userRoutes.delete('/users/:id',async(c)=>{
-  const id = c.req.param('id')
   const user = c.get('user')
-  if (user.role!=='owner' && id!==user.id) throw new InputError('Only the owner can perform this action.',403)
-  const deactivated = await deactivateUser(c.env,id,id===user.id&&user.role==='owner')
-  if (!deactivated) return redirectAlert(c,'/settings/profile','Remove all household members before deleting the owner account.')
-  if (id===user.id) {
-    await signOut(c)
-    return redirect(c,'/','Your account has been deleted.')
-  }
-  return redirect(c,'/settings/members','Member removed.')
+  const deactivated = await deactivateUser(c.env,user.id,user.role==='owner')
+  if (!deactivated) return redirectAlert(c,'/settings/profile','Admin cannot delete account while other users are present. Please delete all members first.')
+  await signOut(c)
+  return redirect(c,'/','Your account has been deleted.')
 })

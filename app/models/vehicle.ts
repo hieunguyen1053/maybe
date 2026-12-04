@@ -20,5 +20,5 @@ const detailParsers = {
 
 export function saveVehicle(db: D1Database, input: Record<string,unknown>, existing?: ExistingManualAccount, queue?:JobQueue) {
   const details = !existing && input.mileage_unit === undefined ? {...input,mileage_unit:defaultMileageUnit} : input
-  return saveManualAccount(db,details,'vehicle',detailParsers,existing,undefined,queue)
+  return saveManualAccount(db,details,'vehicle',detailParsers,existing,undefined,queue,['year','mileage_value'])
 }

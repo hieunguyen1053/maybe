@@ -4,6 +4,7 @@ import AppLayout from './controllers/app_layout_controller'
 import Theme from './controllers/theme_controller'
 import Onboarding from './controllers/onboarding_controller.js'
 import ProfileImagePreview from './controllers/profile_image_preview_controller.js'
+import Deletion from './controllers/deletion_controller.js'
 import AutoSubmitForm from './controllers/auto_submit_form_controller'
 import Clipboard from './controllers/clipboard_controller.js'
 import Category from './controllers/category_controller.js'
@@ -63,6 +64,7 @@ app.register('rule--actions', RuleActions)
 app.register('theme', Theme)
 app.register('onboarding', Onboarding)
 app.register('profile-image-preview', ProfileImagePreview)
+app.register('deletion', Deletion)
 app.register('auto-submit-form', AutoSubmitForm)
 app.register('clipboard', Clipboard)
 app.register('category', Category)
@@ -122,22 +124,10 @@ app.register('confirm-dialog', ConfirmDialog)
 app.register('budget-form',BudgetForm)
 
 class TradeForm extends Controller<HTMLFormElement> {
-  syncCurrency(event: Event) {
-    const account=event.target as HTMLSelectElement
-    const currency=account.selectedOptions[0]?.textContent?.split(' · ').at(-1)?.trim()
-    const currencySelect=this.element.querySelector<HTMLSelectElement>('[name="model[currency]"]')
-    if(currency&&currencySelect?.querySelector(`option[value="${CSS.escape(currency)}"]`)) {
-      currencySelect.value=currency
-      currencySelect.dispatchEvent(new Event('change',{bubbles:true}))
-    }
-  }
-
   changeType(event: Event & { params: { url: string; key: string } }) {
     const select=event.target as HTMLSelectElement
     const url=new URL(event.params.url,window.location.origin)
     url.searchParams.set(event.params.key,select.value)
-    const accountId=this.element.querySelector<HTMLSelectElement>('[name="account_id"]')?.value
-    if(accountId) url.searchParams.set('account_id',accountId)
     const visit=Turbo.visit as unknown as (location:URL,options:{frame:string})=>void
     visit(url,{frame:'modal'})
   }
@@ -291,73 +281,24 @@ class CsvUpload extends Controller<HTMLFormElement> {
   }
 }
 
-async function resizedAvatar(file:File) {
-  if (file.size>10_000_000) throw new Error('Image must be smaller than 10 MB.')
-  const image = await createImageBitmap(file)
-  const canvas = document.createElement('canvas')
-  canvas.width = 256
-  canvas.height = 256
-  const size = Math.min(image.width,image.height)
-  canvas.getContext('2d')?.drawImage(image,(image.width-size)/2,(image.height-size)/2,size,size,0,0,256,256)
-  image.close()
-  const blob = await new Promise<Blob|null>((resolve)=>canvas.toBlob(resolve,'image/webp',0.85))
-  if (!blob) throw new Error('Unable to process the image.')
-  return blob
-}
-
-class AvatarUpload extends Controller<HTMLFormElement> {
-  static targets = ['status']
-  declare statusTarget: HTMLElement
-
-  async upload(event: SubmitEvent) {
-    event.preventDefault()
-    const file = new FormData(this.element).get('avatar')
-    if (!(file instanceof File)) return
-    const button = event.submitter as HTMLButtonElement
-    button.disabled = true
-    try {
-      const blob = await resizedAvatar(file)
-      await requestJson('/settings/avatar', { method: 'POST', body: blob, headers: { 'Content-Type': blob.type } })
-      window.location.reload()
-    } catch (error) {
-      this.statusTarget.textContent = error instanceof Error ? error.message : 'Unable to save the image.'
-      button.disabled = false
-    }
-  }
-}
+const avatarMaxSize=10*1024*1024
+const avatarMimeTypes=['image/jpeg','image/png']
 
 class OnboardingAvatar extends Controller<HTMLFormElement> {
   static targets = ['status']
   declare statusTarget: HTMLElement
-  private preparing = false
-  private ready = false
 
   async prepare(event:SubmitEvent) {
     const input = this.element.elements.namedItem('user[profile_image]')
-    if (!(input instanceof HTMLInputElement) || this.ready) return
+    if (!(input instanceof HTMLInputElement)) return
     const file = input.files?.[0]
     if (!file) return
-    event.preventDefault()
-    if (this.preparing) return
-    this.preparing = true
-    const button = event.submitter instanceof HTMLButtonElement ? event.submitter : undefined
-    if (button) button.disabled = true
-    this.statusTarget.textContent = ''
-    try {
-      const blob = await resizedAvatar(file)
-      if (input.files?.[0]!==file) return
-      const transfer = new DataTransfer()
-      transfer.items.add(new File([blob],'profile-photo',{type:blob.type}))
-      input.files = transfer.files
-      this.ready = true
-      if (button) button.disabled = false
-      this.element.requestSubmit(button)
-    } catch (error) {
-      this.statusTarget.textContent = error instanceof Error ? error.message : 'Unable to process the image.'
-    } finally {
-      this.preparing = false
-      this.ready = false
-      if (button) button.disabled = false
+    if (file.size>avatarMaxSize) {
+      event.preventDefault()
+      this.statusTarget.textContent='Image must be 10 MB or smaller.'
+    } else if (!avatarMimeTypes.includes(file.type)) {
+      event.preventDefault()
+      this.statusTarget.textContent='Choose a JPEG or PNG image.'
     }
   }
 }
@@ -396,7 +337,6 @@ class MfaQr extends Controller<HTMLCanvasElement> {
 }
 
 app.register('csv-upload', CsvUpload)
-app.register('avatar-upload', AvatarUpload)
 app.register('onboarding-avatar', OnboardingAvatar)
 app.register('refresh-page', RefreshPage)
 app.register('mfa-qr', MfaQr)

@@ -7,8 +7,8 @@ export function AccountSummaryCard({title,children}: {title:string; children?:Ch
   </div>
 }
 
-export function AccountValuationTrend({balance,previous,currency}: {balance:string; previous:string; currency:string}) {
-  const trend = moneyTrend(balance,previous,currency)
+export function AccountValuationTrend({balance,previous,currency,locale}: {balance:string; previous:string; currency:string;locale?:string}) {
+  const trend = moneyTrend(balance,previous,currency,'up',locale)
   const percent = trend.percent_formatted.endsWith('%') ? trend.percent_formatted : 'Infinity%'
   return <div class="flex flex-wrap items-center gap-1" style={`color: ${trend.color}`}>
     <span>{trend.value.formatted}</span><span class="text-sm">({percent})</span>

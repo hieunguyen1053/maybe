@@ -4,12 +4,35 @@ import type { Environment } from '../../../../config/worker_types'
 import { familyCurrency, familyTimeZone, InputError, minimumEntryDate } from '../../../models/application_record'
 import { deleteEntry, queryEntries, saveTransaction, serializeTransaction, transactionDetail, transactionEntryId } from '../../../models/ledger'
 import { autoMatchTransfer } from '../../../models/transfer/matcher'
-import { form, jsonObject, type AppContext } from '../../application_controller'
+import { form, type AppContext } from '../../application_controller'
 import { apiAmount, apiDate, apiPageParams, apiScalarQuery, blankApiValue } from './request_params'
 
 export const transactionsApi = new Hono<Environment>()
 const createFields = ['account_id','date','amount','name','description','notes','currency','category_id','merchant_id','nature','tag_ids']
 const updateFields = createFields.filter((field)=>field!=='account_id'&&field!=='currency')
+
+function queryTransactionParams(c:AppContext,fields:string[]) {
+  const query=new URL(c.req.url).searchParams
+  if (![...query.keys()].some((key)=>key==='transaction'||key.startsWith('transaction['))) return undefined
+  const result:Record<string,unknown>={}
+  for (const field of fields) {
+    const values=query.getAll(`transaction[${field}]${field==='tag_ids'?'[]':''}`)
+    if (values.length) result[field]=field==='tag_ids'?values:values.at(-1)
+  }
+  return result
+}
+
+async function jsonBody(c:AppContext) {
+  const limit=128_000
+  if (Number(c.req.header('content-length')??0)>limit) throw new InputError('Request is too large.',413)
+  const text=await c.req.text()
+  if (new TextEncoder().encode(text).length>limit) throw new InputError('Request is too large.',413)
+  if (!text.trim()) return {}
+  let body:unknown
+  try { body=JSON.parse(text) } catch { throw new InputError('Invalid JSON.',400) }
+  if (!body||typeof body!=='object'||Array.isArray(body)) throw new InputError('JSON body must be an object.',400)
+  return body as Record<string,unknown>
+}
 
 transactionsApi.get('/api/v1/transactions',async(c)=>{
   const multiple = c.req.queries()
@@ -21,7 +44,7 @@ transactionsApi.get('/api/v1/transactions',async(c)=>{
     if (blankApiValue(query[key])) delete query[key]
     else {
       const parsed = apiDate(query[key])
-      if (!parsed) return c.json({error:'bad_request',message:'Invalid date filter.'},400)
+      if (!parsed) return c.json({error:'internal_server_error',message:'Error: invalid date'},500)
       query[key] = parsed
     }
   }
@@ -53,8 +76,10 @@ transactionsApi.get('/api/v1/transactions',async(c)=>{
   return c.json({transactions:result.entries.map((entry)=>serializeTransaction(entry,matchingTags)),pagination:result.pagination})
 })
 
-async function loadTransaction(c:AppContext,id:string) {
-  const entry = await transactionDetail(c.env.DB,id,c.get('apiFamilyId'))
+async function loadTransaction(c:AppContext,id:string,idIsEntry=false) {
+  const familyId=c.get('apiFamilyId')
+  const entryId=idIsEntry?id:await transactionEntryId(c.env.DB,id,familyId)
+  const entry = await transactionDetail(c.env.DB,entryId,familyId)
   if (entry.kind!=='transaction'&&entry.kind!=='transfer') throw new InputError('Transaction not found',404)
   return entry
 }
@@ -65,18 +90,26 @@ async function transactionParams(c:AppContext,fields:string[]) {
   let input:Record<string,unknown>
   const contentType = c.req.header('Content-Type')?.split(';')[0].trim().toLowerCase()
   const missing = 'Required parameters are missing or invalid'
+  const queryInput=queryTransactionParams(c,fields)
   if (contentType==='application/x-www-form-urlencoded' || contentType==='multipart/form-data') {
     const data = await form(c)
-    if (!Object.keys(data).some((key)=>key.startsWith('transaction['))) throw new InputError(missing,400)
-    input = {}
-    for (const field of fields) {
-      const value = data[`transaction[${field}]${field==='tag_ids'?'[]':''}`]
-      input[field] = field==='tag_ids' ? (typeof value==='string'?[value]:value) : (Array.isArray(value)?value.at(-1):value)
+    if (queryInput) input=queryInput
+    else {
+      if (!Object.keys(data).some((key)=>key.startsWith('transaction['))) throw new InputError(missing,400)
+      input = {}
+      for (const field of fields) {
+        const value = data[`transaction[${field}]${field==='tag_ids'?'[]':''}`]
+        input[field] = field==='tag_ids' ? (typeof value==='string'?[value]:value) : (Array.isArray(value)?value.at(-1):value)
+      }
     }
   } else {
-    const {transaction} = await jsonObject(c)
-    if (!transaction || typeof transaction!=='object' || Array.isArray(transaction)) throw new InputError(missing,400)
-    input = transaction as Record<string,unknown>
+    const body=await jsonBody(c)
+    if (queryInput) input=queryInput
+    else {
+      const {transaction}=body
+      if (!transaction || typeof transaction!=='object' || Array.isArray(transaction)) throw new InputError(missing,400)
+      input=transaction as Record<string,unknown>
+    }
   }
   return Object.fromEntries(fields.flatMap<[string,unknown]>((field)=>{
     const value = input[field]
@@ -94,7 +127,6 @@ async function validateEntry(c:AppContext,data:Record<string,unknown>,creating:b
   if (hasDate && !parsedDate) errors.push("Date can't be blank")
   if ((creating||name!==undefined) && blankApiValue(name)) errors.push("Name can't be blank")
   if (creating && data.currency!==undefined && data.currency!==false && blankApiValue(data.currency)) errors.push("Currency can't be blank")
-  if (hasDate && !parsedDate) errors.push("Date can't be blank")
   if (parsedDate) {
     const minimum = minimumEntryDate(await familyTimeZone(c.env.DB))
     if (parsedDate<=minimum) errors.push(`Date must be greater than ${minimum}`)
@@ -129,11 +161,13 @@ transactionsApi.post('/api/v1/transactions',async(c)=>{
     id = await saveTransaction(db,{...data,amount:apiAmount(data.amount).toFixed(),currency:data.currency===false||data.currency===undefined
       ? await familyCurrency(db) : data.currency},undefined,{familyId,preserveText:true,queue:c.env.JOBS})
   } catch (error) {
+    if (error instanceof InputError && error.status===404)
+      return c.json({error:'internal_server_error',message:`Error: Couldn't find Account with 'id'=${String(data.account_id)}`},500)
     if (!(error instanceof InputError) || error.status!==422) throw error
     return invalidTransaction(c,true,[error.message])
   }
   await autoMatchTransfer(db,id)
-  return c.json(serializeTransaction(await loadTransaction(c,id)),201)
+  return c.json(serializeTransaction(await loadTransaction(c,id,true)),201)
 })
 
 transactionsApi.on(['PUT','PATCH'],'/api/v1/transactions/:id',async(c)=>{
@@ -156,7 +190,7 @@ transactionsApi.on(['PUT','PATCH'],'/api/v1/transactions/:id',async(c)=>{
     return invalidTransaction(c,false,[error.message])
   }
   await autoMatchTransfer(db,entryId)
-  return c.json(serializeTransaction(await loadTransaction(c,entryId)))
+  return c.json(serializeTransaction(await loadTransaction(c,entryId,true)))
 })
 
 transactionsApi.delete('/api/v1/transactions/:id',async(c)=>{

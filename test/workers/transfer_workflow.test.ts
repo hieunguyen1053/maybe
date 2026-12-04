@@ -4,9 +4,10 @@ import { applyD1Migrations } from 'cloudflare:test'
 import { beforeAll, expect, test } from 'vitest'
 import type { Bindings } from '../../config/worker_types'
 import { digest } from '../../app/controllers/concerns/authentication'
-import { processJob, scheduleAccountDeletion } from '../../app/jobs/application_job'
+import { createDraft, processJob, scheduleAccountDeletion } from '../../app/jobs/application_job'
 import { familyToday, first, rows, sql } from '../../app/models/application_record'
-import { rateStatement, saveAccount, saveLabel, saveTransfer } from '../../app/models/ledger'
+import { insertEntry, rateStatement, saveAccount, saveLabel, saveTransfer } from '../../app/models/ledger'
+import { autoMatchTransfer } from '../../app/models/transfer/matcher'
 
 const env = workerEnv as unknown as Bindings & {TEST_MIGRATIONS:Parameters<typeof applyD1Migrations>[1]}
 const app = (workerExports as unknown as {default:Fetcher}).default
@@ -170,4 +171,132 @@ test('replacing a transfer and bulk deleting both legs still removes both origin
   expect(removed.headers.get('Location')).toBe('/transactions?notice=2+transactions+deleted')
   expect(await first(db,'SELECT id FROM transfers WHERE id=?',id)).toBeNull()
   expect(await rows(db,'SELECT id FROM entries WHERE id IN (?,?)',id+':in',id+':out')).toEqual([])
+})
+
+function accountChangeFields(currentFrom:string,currentTo:string,from:string,to:string) {
+  return {'transfer[current_from_account_id]':currentFrom,'transfer[current_to_account_id]':currentTo,
+    'transfer[from_account_id]':from,'transfer[to_account_id]':to}
+}
+
+test('changes From, To and both accounts on a manual transfer without recreating the entries',async()=>{
+  const db = env.DB
+  const source = await saveAccount(db,{name:'Move USD source',type:'depository',currency:'USD'})
+  const newSource = await saveAccount(db,{name:'Move USD replacement',type:'depository',currency:'USD'})
+  const destination = await saveAccount(db,{name:'Move VND cash',type:'depository',currency:'VND'})
+  const loan = await saveAccount(db,{name:'Move VND loan',type:'loan',currency:'VND'})
+  const id = await saveTransfer(db,{from_account_id:source,to_account_id:destination,date:day,amount:'2.5'})
+  const href = `/transfers/${id}`
+  const transferRow = ()=>first(db,'SELECT id,name,payment_type,notes,status,source,inflow_entry_id,outflow_entry_id FROM transfers WHERE id=?',id)
+  const legs = ()=>rows<{id:string;account_id:string;name:string;transaction_kind:string}>(db,
+    `SELECT id,account_id,transaction_id,transfer_id,date,currency,amount,name,notes,transaction_kind
+     FROM entries WHERE transfer_id=? ORDER BY id`,id)
+  await db.batch([
+    sql(db,"UPDATE transfers SET notes='Keep transfer note' WHERE id=?",id),
+    sql(db,"UPDATE entries SET name='Renamed manually',name_locked=1,notes='Keep entry note' WHERE id=?",id+':out'),
+  ])
+  const original = await legs()
+  expect(original).toMatchObject([{amount:'-62500',currency:'VND'},{amount:'2.5',currency:'USD'}])
+  const drawer = await (await request(href,'GET',undefined,{'Turbo-Frame':'drawer'})).text()
+  expect(drawer).toMatch(new RegExp(`href="${href}/accounts/edit"[^>]*data-turbo-frame="modal">Change accounts</a>`))
+  const modal = await request(`${href}/accounts/edit`,'GET',undefined,{'Turbo-Frame':'modal'})
+  expect(modal.status).toBe(200)
+  const markup = await modal.text()
+  const fromOptions = markup.match(/<select name="transfer\[from_account_id\]"[\s\S]*?<\/select>/)?.[0]
+  const toOptions = markup.match(/<select name="transfer\[to_account_id\]"[\s\S]*?<\/select>/)?.[0]
+  expect(fromOptions).toContain(`<option value="${source}" selected="">Move USD source · USD</option>`)
+  expect(fromOptions).not.toContain(destination)
+  expect(toOptions).toContain(`<option value="${destination}" selected="">Move VND cash · VND</option>`)
+  expect(toOptions).not.toContain(source)
+
+  const activity = `/accounts/${source}?tab=activity&q%5Bsearch%5D=Renamed+manually`
+  const moved = await request(`${href}/accounts`,'POST',accountChangeFields(source,destination,newSource,destination),
+    {Accept:stream,Referer:host+activity})
+  expect(moved.status).toBe(303)
+  expect(moved.headers.get('Location')).toBe(`${activity}&notice=Transfer+accounts+updated`)
+  expect(await legs()).toEqual([
+    {...original[0],name:'Transfer from Move USD replacement'}, {...original[1],account_id:newSource},
+  ])
+  expect(await (await request(activity)).text()).not.toContain(`id="entry_${id}:out"`)
+  expect(await (await request(`/accounts/${newSource}?tab=activity`)).text()).toContain(`id="entry_${id}:out"`)
+
+  expect((await request(`${href}/accounts`,'POST',accountChangeFields(newSource,destination,newSource,loan))).status).toBe(303)
+  expect(await transferRow()).toEqual({id,name:'Payment to Move VND loan',payment_type:'loan_payment',notes:'Keep transfer note',
+    status:'confirmed',source:'manual',inflow_entry_id:id+':in',outflow_entry_id:id+':out'})
+  expect(await legs()).toEqual([
+    {...original[0],account_id:loan,name:'Payment from Move USD replacement'},
+    {...original[1],account_id:newSource,transaction_kind:'loan_payment'},
+  ])
+  const balances = async()=>Object.fromEntries((await env.COMPUTE.getByName('report').accountsById([source,newSource,destination]))
+    .map(({id,balance})=>[id,balance]))
+  expect(await balances()).toEqual({[source]:'0',[newSource]:'-2.5',[destination]:'0'})
+
+  expect((await request(`${href}/accounts`,'POST',accountChangeFields(newSource,loan,source,destination))).status).toBe(303)
+  expect(await legs()).toEqual(original)
+  expect(await balances()).toEqual({[source]:'-2.5',[newSource]:'0',[destination]:'62500'})
+  expect(await transferRow()).toMatchObject({name:'Transfer to Move VND cash',payment_type:'funds_movement',notes:'Keep transfer note'})
+})
+
+test('keeps a pending match, its original names and its CSV transaction when moving an endpoint',async()=>{
+  const db = env.DB
+  const source = await saveAccount(db,{name:'Matched USD source',type:'depository',currency:'USD'})
+  const destination = await saveAccount(db,{name:'Matched USD destination',type:'depository',currency:'USD'})
+  const creditCard = await saveAccount(db,{name:'Matched USD card',type:'credit_card',currency:'USD'})
+  const importId = await createDraft(db,'transfer-owner',{kind:'transactions',filename:'matched-transfer.csv',headers:['date','amount']})
+  const imported = 'transfer-move-imported', counterpart = 'transfer-move-counterpart'
+  await db.batch([
+    sql(db,"UPDATE imports SET status='complete' WHERE id=?",importId),
+    insertEntry(db,imported,{accountId:source,date:day,name:'Original CSV name',amount:'16.4826',currency:'USD',importId}),
+    insertEntry(db,counterpart,{accountId:destination,date:day,name:'Original counterpart name',amount:'-16.4826',currency:'USD'}),
+  ])
+  await autoMatchTransfer(db,imported)
+  const match = (await first<{id:string}>(db,'SELECT id FROM transfers WHERE outflow_entry_id=? AND inflow_entry_id=?',imported,counterpart))!
+  expect(match).toBeTruthy()
+  expect((await request(`/transfers/${match.id}/accounts`,'POST',accountChangeFields(source,destination,creditCard,destination))).status).toBe(303)
+  expect(await first(db,'SELECT status,source,payment_type,inflow_entry_id,outflow_entry_id FROM transfers WHERE id=?',match.id))
+    .toEqual({status:'pending',source:'match',payment_type:'cc_payment',inflow_entry_id:counterpart,outflow_entry_id:imported})
+  expect(await rows(db,'SELECT id,name,account_id,import_id,transaction_kind FROM entries WHERE transfer_id=? ORDER BY id',match.id)).toEqual([
+    {id:counterpart,name:'Original counterpart name',account_id:destination,import_id:null,transaction_kind:'funds_movement'},
+    {id:imported,name:'Original CSV name',account_id:creditCard,import_id:importId,transaction_kind:'cc_payment'},
+  ])
+})
+
+test('rejects invalid and stale destinations for both legs without partially moving a transfer',async()=>{
+  const db = env.DB
+  const account = (name:string,currency='USD')=>saveAccount(db,{name,type:'depository',currency})
+  const source = await account('Concurrent transfer source')
+  const destination = await account('Concurrent transfer destination')
+  const firstFrom = await account('Concurrent first source')
+  const firstTo = await account('Concurrent first destination')
+  const secondFrom = await account('Concurrent second source')
+  const secondTo = await account('Concurrent second destination')
+  const foreign = await account('Concurrent other household')
+  const disabled = await account('Concurrent disabled')
+  const otherCurrency = await account('Concurrent other currency','VND')
+  await db.batch([
+    sql(db,"UPDATE accounts SET family_id='another-household' WHERE id=?",foreign),
+    sql(db,"UPDATE accounts SET status='disabled',active=0 WHERE id=?",disabled),
+  ])
+  const id = await saveTransfer(db,{from_account_id:source,to_account_id:destination,date:day,amount:'17.4'})
+  const path = `/transfers/${id}/accounts`
+  const submit = (from:string,to:string)=>request(path,'POST',accountChangeFields(source,destination,from,to),{Accept:stream})
+  const endpoints = ()=>rows(db,'SELECT id,account_id FROM entries WHERE transfer_id=? ORDER BY id',id)
+  const revision = ()=>first<{revision:number}>(db,'SELECT revision FROM ledger_revision WHERE id=1')
+  const originalRevision = (await revision())!.revision
+  for (const invalidTo of [firstFrom,foreign,disabled,otherCurrency]) {
+    const response = await submit(firstFrom,invalidTo)
+    expect(response.status).toBe(422)
+    expect(await response.text()).toContain('action="replace" target="modal"')
+  }
+  expect(await endpoints()).toEqual([{id:id+':in',account_id:destination},{id:id+':out',account_id:source}])
+  expect(await revision()).toEqual({revision:originalRevision})
+
+  const attempts = await Promise.all([submit(firstFrom,firstTo),submit(secondFrom,secondTo)])
+  expect(attempts.map(({status})=>status).sort()).toEqual([303,409])
+  const [movedFrom,movedTo] = attempts[0].status === 303 ? [firstFrom,firstTo] : [secondFrom,secondTo]
+  const stale = await attempts.find(({status})=>status === 409)!.text()
+  expect(stale).toContain('action="replace" target="modal"')
+  expect(stale).toContain(`name="transfer[current_from_account_id]" value="${movedFrom}"`)
+  expect(stale).toContain(`name="transfer[current_to_account_id]" value="${movedTo}"`)
+  expect(await endpoints()).toEqual([{id:id+':in',account_id:movedTo},{id:id+':out',account_id:movedFrom}])
+  expect(await revision()).toEqual({revision:originalRevision + 1})
 })

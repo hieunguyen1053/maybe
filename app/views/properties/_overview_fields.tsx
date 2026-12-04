@@ -11,16 +11,17 @@ export function PropertyDetailsForm({account,year,draft={},error,notice}: {
   const yearBuilt = accountFieldText(draft.year_built ?? details.year_built)
   const area = accountFieldText(draft.area_value ?? details.area_value)
   const subtype = accountFieldText(draft.subtype ?? account?.subtype)
-  const subtypes = subtype && !propertySubtypes.some((option)=>option.value===subtype)
-    ? [...propertySubtypes,{value:subtype,label:subtype}] : propertySubtypes
+  const selectedSubtype = subtype && propertySubtypes.some((option)=>option.value===subtype) ? subtype : undefined
   return <PropertyForm account={account} active="overview" action={account?`/properties/${account.id}`:'/properties'} error={error} notice={notice}>
     <input type="hidden" name="account[accountable_type]" value="Property" />
     {account && <input type="hidden" name="account[accountable_attributes][id]" value={account.accountable_id} />}
     <Field name="account[name]" label="Name" value={accountFieldText(draft.name ?? account?.name)} placeholder="Vacation home" required />
-    <Select name="account[subtype]" label="Property type" selected={subtype} placeholder="Select type" options={subtypes} required />
-    <Field name="account[accountable_attributes][year_built]" label="Year Built (optional)" type={accountNumberType(yearBuilt)}
-      value={yearBuilt} min={1800} max={year} placeholder="1990" />
-    <div class="grid grid-cols-2 gap-2">
+    <Select name="account[subtype]" label="Property type" selected={selectedSubtype} placeholder="Select type" options={propertySubtypes} />
+    <div class="flex items-center gap-2">
+      <Field name="account[accountable_attributes][year_built]" label="Year Built (optional)" type={accountNumberType(yearBuilt)}
+        value={yearBuilt} min={1800} max={year} placeholder="1990" />
+    </div>
+    <div class="flex items-center gap-2">
       <Field name="account[accountable_attributes][area_value]" label="Area (optional)" type={accountNumberType(area)}
         value={area} min={0} placeholder="1200" />
       <Select name="account[accountable_attributes][area_unit]" label="Area Unit" options={propertyAreaUnits}

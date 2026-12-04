@@ -12,7 +12,7 @@ import { Wizard } from '../views/layouts/wizard'
 import { OnboardingGoals } from '../views/onboardings/goals'
 import { OnboardingPreferences } from '../views/onboardings/preferences'
 import { OnboardingSetup } from '../views/onboardings/show'
-import { form, redirect, type AppContext } from './application_controller'
+import { form, impersonationBanner, redirect, type AppContext } from './application_controller'
 
 export const onboardingRoutes = new Hono<Environment>()
 
@@ -24,8 +24,8 @@ async function household(c:AppContext) {
 }
 
 function wizard(c:AppContext,title:string,step:1|2|3,content:Child,theme?:User['theme']) {
-  return c.html(<>{raw('<!doctype html>')}<Wizard title={title} user={c.get('user')} step={step} theme={theme}
-    nonce={c.get('secureHeadersNonce')} alert={c.req.query('alert')?.slice(0,180)}>{content}</Wizard></>)
+  return c.html(<>{raw('<!doctype html>')}<Wizard title={title} user={c.get('user')} sessionId={c.get('sessionId')} step={step} theme={theme}
+    nonce={c.get('secureHeadersNonce')} alert={c.req.query('alert')?.slice(0,180)} topBanner={impersonationBanner(c)}>{content}</Wizard></>)
 }
 
 onboardingRoutes.get('/onboarding',async(c)=>{

@@ -9,17 +9,19 @@ export function VehicleForm({ maxYear, ...props }: AccountEditor & { maxYear:num
   const mileage = accountFieldText(draft.mileage_value ?? details.mileage_value)
   return <ManualAccountForm {...props} accountableType="Vehicle">
     <hr class="border-divider my-4" />
-    <div class="grid grid-cols-2 gap-2">
-      <Field name="account[accountable_attributes][make]" label="Make" placeholder="Toyota" value={accountFieldText(draft.make ?? details.make)} />
-      <Field name="account[accountable_attributes][model]" label="Model" placeholder="Camry" value={accountFieldText(draft.model ?? details.model)} />
-    </div>
-    <div class="grid grid-cols-3 gap-2">
-      <Field name="account[accountable_attributes][year]" label="Year" type={accountNumberType(year)} inputMode="numeric"
-        value={year} min={1900} max={maxYear} placeholder="2023" />
-      <Field name="account[accountable_attributes][mileage_value]" label="Mileage" type={accountNumberType(mileage)} inputMode="numeric"
-        value={mileage} min={0} placeholder="15000" />
-      <Select name="account[accountable_attributes][mileage_unit]" label="Unit" options={vehicleMileageUnits}
-        selected={accountFieldText(draft.mileage_unit ?? details.mileage_unit) || defaultMileageUnit} />
+    <div class="space-y-2">
+      <div class="flex items-center gap-2">
+        <Field name="account[accountable_attributes][make]" label="Make" placeholder="Toyota" value={accountFieldText(draft.make ?? details.make)} />
+        <Field name="account[accountable_attributes][model]" label="Model" placeholder="Camry" value={accountFieldText(draft.model ?? details.model)} />
+      </div>
+      <div class="flex items-center gap-2">
+        <Field name="account[accountable_attributes][year]" label="Year" type={accountNumberType(year)} inputMode="numeric"
+          value={year} min={1900} max={maxYear} placeholder="2023" />
+        <Field name="account[accountable_attributes][mileage_value]" label="Mileage" type={accountNumberType(mileage)} inputMode="numeric"
+          value={mileage} min={0} placeholder="15000" />
+        <Select name="account[accountable_attributes][mileage_unit]" label="Unit" options={vehicleMileageUnits}
+          selected={accountFieldText(draft.mileage_unit ?? details.mileage_unit) || defaultMileageUnit} />
+      </div>
     </div>
   </ManualAccountForm>
 }

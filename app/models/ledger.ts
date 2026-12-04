@@ -1,11 +1,13 @@
 import { date, entryDate, familyCurrency, familyTimeZone, familyToday, first, InputError, iso8601Seconds, optional, pageParams, pagination, required, rows, sql, today, touchLedger, defaultTimeZone } from './application_record'
 import { amountKey, currency, decimal, formatMoney, Money, optionalDecimal } from '../../lib/money'
-import { categoryColors, familyMerchantColors } from './category'
+import { categoryColors, familyMerchantColors, tagColors } from './category'
 import { shiftDate } from './period'
 import { commitAccountWrites } from './sync'
 import { publishedAccounts } from './account/history'
 import { entryAmountFilter } from './entry_search'
 import { accountImportInProgress } from './import/lifecycle'
+import { transactionAccountChangeRestriction } from './transaction'
+import { transferNames, transferPaymentKind } from './transfer/attributes'
 import type { JobQueue } from '../jobs/dispatch'
 
 export const accountTypes = {
@@ -91,7 +93,7 @@ export function firstAccountValuation(db: D1Database, id: string) {
   return first<Pick<Entry,'amount'|'currency'>>(db,`SELECT e.amount,e.currency FROM entries e JOIN accounts a ON a.id=e.account_id
     LEFT JOIN imports i ON i.id=e.import_id WHERE e.account_id=? AND a.family_id=(SELECT family_id FROM family_preferences WHERE id=1)
       AND e.kind='valuation' AND (e.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert'))
-    ORDER BY e.date,e.id LIMIT 1`,id)
+    ORDER BY e.date LIMIT 1`,id)
 }
 
 export function accountInput(body: Input, current?: Account,timeZone=defaultTimeZone) {
@@ -200,7 +202,7 @@ export async function destroyAccount(db: D1Database, id: string) {
 export function choices(db:D1Database,{allPublishedAccounts=false}={}) {
   return Promise.all([
     allPublishedAccounts?publishedAccounts(db,{caseSensitive:true}):allAccounts(db),
-    rows<Category>(db, 'SELECT * FROM categories WHERE family_id=(SELECT family_id FROM family_preferences WHERE id=1) ORDER BY classification, name'),
+    rows<Category>(db, 'SELECT * FROM categories WHERE family_id=(SELECT family_id FROM family_preferences WHERE id=1) ORDER BY name'),
     rows<Tag>(db, 'SELECT * FROM tags WHERE family_id=(SELECT family_id FROM family_preferences WHERE id=1) ORDER BY name'),
     rows<Merchant>(db, "SELECT * FROM merchants WHERE family_id=(SELECT family_id FROM family_preferences WHERE id=1) AND type='FamilyMerchant' ORDER BY name"),
   ]).then(([accounts, categories, tags, merchants]) => ({ accounts, categories, tags, merchants }))
@@ -278,7 +280,7 @@ function tagStatements(db: D1Database, id: string, tags: string[] | null) {
   if (!tags.length) return [clear]
   return [
     clear,
-    sql(db, 'INSERT INTO entry_tags(entry_id,tag_id) SELECT ?,value FROM json_each(?)',id,JSON.stringify(tags)),
+    sql(db, 'INSERT INTO entry_tags(entry_id,tag_id) SELECT ?,value FROM json_each(?) GROUP BY value',id,JSON.stringify(tags)),
     sql(db, 'UPDATE entries SET tag_locked=1 WHERE id=?',id),
   ]
 }
@@ -296,36 +298,37 @@ const householdTransaction = `FROM ledger e JOIN visible_accounts a ON a.id=e.ac
 const eligibleTransactionAccounts = `FROM visible_accounts WHERE status='active' AND currency=? AND id<>?
   AND family_id=(SELECT family_id FROM family_preferences WHERE id=1)`
 
-type TransactionAccountEntry = Pick<Entry, 'id' | 'account_id' | 'currency' | 'kind' | 'transfer_id'> & { account_name: string }
+type TransactionAccountEntry = Pick<Entry, 'id' | 'account_id' | 'currency' | 'kind' | 'transfer_id' | 'transaction_kind'>
+  & { account_name: string }
 
 export async function transactionAccountEntry(db: D1Database, id: string) {
-  const entry = await first<TransactionAccountEntry>(db, `SELECT e.id,e.account_id,e.currency,e.kind,e.transfer_id,a.name AS account_name
+  const entry = await first<TransactionAccountEntry>(db, `SELECT e.id,e.account_id,e.currency,e.kind,e.transfer_id,e.transaction_kind,a.name AS account_name
     ${householdTransaction} AND e.id=? AND e.kind IN ('transaction','transfer')`, id)
   if (!entry) throw new InputError('Transaction not found.', 404)
   return entry
 }
 
 export function transactionAccountChoices(db: D1Database, entry: TransactionAccountEntry) {
-  return rows<Account>(db, `SELECT * ${eligibleTransactionAccounts} ORDER BY name COLLATE NOCASE`, entry.currency, entry.account_id)
+  return rows<Account>(db, `SELECT * ${eligibleTransactionAccounts} ORDER BY name COLLATE NOCASE,id`, entry.currency, entry.account_id)
 }
 
 export async function changeTransactionAccount(db: D1Database, entry: TransactionAccountEntry, currentId: unknown, destinationId: unknown) {
-  if (entry.kind !== 'transaction' || entry.transfer_id)
-    throw new InputError('Remove the transfer before changing its account.', 409)
+  const restriction = transactionAccountChangeRestriction(entry)
+  if (restriction) throw new InputError(restriction, 409)
   const conflict = 'This transaction or account changed. Choose an account and try again.'
-  if (required(currentId,'Current account',accountIdLength) !== entry.account_id) throw new InputError(conflict,409)
+  if (required(currentId, 'Current account', accountIdLength) !== entry.account_id) throw new InputError(conflict, 409)
   const destination = await first<Pick<Account, 'id' | 'name'>>(db, `SELECT id,name ${eligibleTransactionAccounts} AND id=?`,
-    entry.currency, entry.account_id, required(destinationId,'Account',accountIdLength))
+    entry.currency, entry.account_id, required(destinationId, 'Account', accountIdLength))
   if (!destination) throw new InputError(`Choose another active ${entry.currency} account.`)
 
   const [updated] = await db.batch([
     sql(db, `UPDATE entries SET account_id=?,updated_at=?
-      WHERE id=? AND account_id=? AND currency=? AND kind='transaction' AND transfer_id IS NULL
+      WHERE id=? AND account_id=? AND currency=? AND kind='transaction' AND transfer_id IS NULL AND transaction_kind=?
         AND EXISTS(SELECT 1 ${householdTransaction} AND e.id=entries.id)
         AND EXISTS(SELECT 1 ${eligibleTransactionAccounts} AND id=?)`,
-    destination.id, new Date().toISOString(), entry.id, entry.account_id, entry.currency,
+    destination.id, new Date().toISOString(), entry.id, entry.account_id, entry.currency, entry.transaction_kind,
     entry.currency, entry.account_id, destination.id),
-    touchLedger(db),
+    sql(db, 'UPDATE ledger_revision SET revision=revision+1 WHERE id=1 AND changes()=1'),
   ])
   if (updated.meta.changes !== 1) throw new InputError(conflict, 409)
   return destination
@@ -420,10 +423,8 @@ export async function saveTransfer(db: D1Database, data: Input, existing?: strin
   }
   const inflow = decimal(amount.times(exchangeRate).toFixed(), 'Converted amount')
   if (from.currency !== to.currency && (!outflow.gt(0) || !inflow.gt(0))) throw new InputError('Must have opposite amounts')
-  const paymentType = to.type === 'loan' ? 'loan_payment' : to.classification === 'liability' ? 'cc_payment' : 'funds_movement'
-  const prefix = to.classification === 'liability' ? 'Payment' : 'Transfer'
-  const outflowName = prefix + ' to ' + to.name
-  const inflowName = prefix + ' from ' + from.name
+  const paymentType = transferPaymentKind(to.type,to.classification)
+  const { outflow:outflowName, inflow:inflowName } = transferNames(from.name,to)
   const id = existing ?? crypto.randomUUID()
   if (existing && !await first(db, 'SELECT id FROM transfers WHERE id = ?', existing))
     throw new InputError('Transfer not found.', 404)
@@ -472,8 +473,8 @@ export function transferEntries(db: D1Database, id: string) {
 
 export async function transactionEntryId(db:D1Database,id:string,familyId?:string) {
   const entry=await first<{id:string}>(db,`SELECT e.id FROM ledger e JOIN accounts a ON a.id=e.account_id
-    WHERE e.kind IN ('transaction','transfer') AND (e.id=? OR e.transaction_id=?)${familyId===undefined?'':' AND a.family_id=?'}
-    ORDER BY CASE WHEN e.id=? THEN 0 ELSE 1 END LIMIT 1`,id,id,...(familyId===undefined?[]:[familyId]),id)
+    WHERE e.kind IN ('transaction','transfer') AND e.transaction_id=?${familyId===undefined?'':' AND a.family_id=?'}
+    LIMIT 1`,id,...(familyId===undefined?[]:[familyId]))
   if(!entry) throw new InputError('Transaction not found',404)
   return entry.id
 }
@@ -766,7 +767,8 @@ export async function bulkTransactions(db: D1Database, data: Input, queue?:JobQu
   if (tags) mutations.push(
     sql(db, 'DELETE FROM entry_tags WHERE entry_id IN (SELECT value FROM json_each(?))',list),
     sql(db, `INSERT INTO entry_tags(entry_id,tag_id)
-      SELECT selected.value,t.value FROM json_each(?) selected CROSS JOIN json_each(?) t`,list,JSON.stringify(tags)),
+      SELECT selected.value,t.value FROM json_each(?) selected CROSS JOIN json_each(?) t
+      GROUP BY selected.value,t.value`,list,JSON.stringify(tags)),
   )
   mutations.push(sql(db, `UPDATE entries SET tag_locked=1 WHERE id IN (${selected}) AND kind IN ('transaction','transfer')
     AND tag_locked=0 AND EXISTS(SELECT 1 FROM entry_tags WHERE entry_id=entries.id)`, list))
@@ -781,9 +783,11 @@ export async function saveLabel(db: D1Database, table: 'categories' | 'tags' | '
   const attribute = (key: string) => input[`${namespace}[${key}]`] ?? input[key] ??
     (table === 'merchants' ? input[`merchant[${key}]`] : undefined) ??
     (table === 'categories' && key==='icon' ? input['category[lucide_icon]'] : undefined)
-  const name = required(attribute('name'), 'Name')
+  const rawName = attribute('name')
+  if (typeof rawName !== 'string' || !rawName.trim()) throw new InputError("Name can't be blank.")
+  const name = rawName
   const defaultColor = table === 'categories' ? categoryColors[Math.floor(Math.random() * categoryColors.length)] :
-    table === 'tags' ? '#e99537' : familyMerchantColors[Math.floor(Math.random() * familyMerchantColors.length)]
+    table === 'tags' ? tagColors[Math.floor(Math.random() * tagColors.length)] : familyMerchantColors[Math.floor(Math.random() * familyMerchantColors.length)]
   const rawColorValue = attribute('color')
   const rawColor = Array.isArray(rawColorValue) ? rawColorValue.at(-1) : rawColorValue
   let color = table === 'merchants' ? defaultColor : typeof rawColor === 'string' && /^#[0-9a-f]{6}$/i.test(rawColor) ? rawColor : defaultColor
@@ -791,7 +795,7 @@ export async function saveLabel(db: D1Database, table: 'categories' | 'tags' | '
   const familyScope = `family_id=(SELECT family_id FROM family_preferences WHERE id=1)${table === 'merchants' ? " AND type='FamilyMerchant'" : ''}`
   const existing = await first<{name:string}>(db,`SELECT name FROM ${table} WHERE id=? AND ${familyScope}`,key)
   if (id && !existing) throw new InputError('Item not found.', 404)
-  if (table!=='merchants' && existing?.name!==name && await first(db,
+  if (existing?.name!==name && await first(db,
     `SELECT id FROM ${table} WHERE ${familyScope} AND name=? AND id<>?`,name,key))
     throw new InputError('Name has already been taken.')
   const classification = attribute('classification') === 'income' ? 'income' : 'expense'
@@ -902,8 +906,6 @@ export function rateStatement(db: D1Database, data: Input) {
 
 export async function saveTrade(db: D1Database, data: Input, queue?:JobQueue) {
   const [account, timeZone] = await Promise.all([getAccount(db, data.account_id), familyTimeZone(db)])
-  if (!['investment', 'crypto'].includes(account.type))
-    throw new InputError('Select an investment or crypto account.')
   const day = entryDate(data.date, timeZone)
   const sale = data.side === 'sell'
   const quantity = decimal(data.quantity, 'Quantity', 48).times(sale ? -1 : 1)

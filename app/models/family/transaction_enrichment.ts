@@ -45,7 +45,7 @@ export async function enrichTransactions(
   let changes:D1PreparedStatement[] = []
   if (subjects.length) {
     const entries = subjects.map(({id,amount,name,merchant})=>({id, amount:new Money(amount).abs().toFixed(),
-      classification:entryClassification(amount), description:name.replace(/\b\d{7,}\b/g,'[redacted]'), merchant}))
+      classification:entryClassification(amount), description:name, merchant}))
     let answers:Enrichment[]|undefined
     try {
       answers = await enrich(env,field,{entries,candidates})

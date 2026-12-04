@@ -3,10 +3,10 @@ import { Icon } from '../../components/DS/buttonish'
 
 type Amount = InstanceType<typeof Money>
 
-export function InvestmentValueTooltip({balance,holdings,cash,currency}:{
-  balance:string; holdings:Amount; cash:string; currency:string
+export function InvestmentValueTooltip({balance,holdings,cash,currency,locale}:{
+  balance:string; holdings:Amount; cash:string; currency:string;locale?:string
 }) {
-  const format = (amount:string|Amount)=>formatMoney(amount,currency,{precision:0})
+  const format = (amount:string|Amount)=>formatMoney(amount,currency,{precision:0,locale})
   return <div data-controller="DS--tooltip" data-DS--tooltip-placement-value="right"
     data-DS--tooltip-offset-value="10" data-DS--tooltip-cross-axis-value="50">
     <Icon name="info" size="sm" />

@@ -22,10 +22,10 @@ export function entriesByDate<T extends GroupedEntry>(entries: T[]) {
   return [...byDate].sort(([a], [b]) => b.localeCompare(a))
 }
 
-export function entryTotalsByCurrency(entries: Pick<GroupedEntry, 'amount' | 'currency'>[]) {
+export function entryTotalsByCurrency(entries: Pick<GroupedEntry, 'amount' | 'currency'>[],locale='en') {
   const totals = new Map<string, InstanceType<typeof Money>>()
   for (const entry of entries) {
     totals.set(entry.currency, (totals.get(entry.currency) ?? new Money(0)).minus(entry.amount))
   }
-  return [...totals].map(([currency, value]) => formatMoney(value, currency)).join(' | ')
+  return [...totals].map(([currency, value]) => formatMoney(value, currency,{locale})).join(' | ')
 }

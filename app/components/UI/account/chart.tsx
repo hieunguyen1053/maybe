@@ -20,7 +20,7 @@ export function AccountChart({account,points,view,period,householdCurrency,local
   const holdings = new Money(account.balance).minus(account.cash)
   const actual = view==='cash_balance' ? account.cash : view==='holdings_balance' ? holdings : account.balance
   const title = account.type==='investment' || account.type==='crypto' ? investmentTitles[view] : balanceTitles[account.type]
-  const compared = account.currency===householdCurrency ? undefined : formatMoney(account.converted??account.balance,householdCurrency)
+  const compared = account.currency===householdCurrency ? undefined : formatMoney(account.converted??account.balance,householdCurrency,{locale})
   const series = chartSeries(points,account.currency,account.classification==='liability'?'down':'up',locale)
 
   return <div id={`chart_account_${account.id}`} class="bg-container shadow-border-xs rounded-xl space-y-2">
@@ -29,10 +29,10 @@ export function AccountChart({account,points,view,period,householdCurrency,local
         <div class="flex items-center gap-1">
           <p class="text-sm font-medium text-secondary">{title}</p>
           {account.type==='investment' && <InvestmentValueTooltip balance={account.balance} cash={account.cash}
-            holdings={holdings} currency={account.currency} />}
+            holdings={holdings} currency={account.currency} locale={locale} />}
         </div>
         <div class="flex flex-row gap-2 items-baseline">
-          <p class="text-primary text-3xl font-medium truncate">{formatMoney(actual,account.currency)}</p>
+          <p class="text-primary text-3xl font-medium truncate">{formatMoney(actual,account.currency,{locale})}</p>
           {compared && <p class="text-sm font-medium text-secondary">{compared}</p>}
         </div>
       </div>

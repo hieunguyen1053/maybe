@@ -14,7 +14,7 @@ export function PropertyForm({ account, active, action, error, notice, frame, ch
       <PropertyFormTabs account={account} active={active} />
       <form method="post" action={action} data-turbo-frame={frame} class="min-w-0 flex-1">
         {account && <input type="hidden" name="_method" value="patch" />}
-        <div class={`flex min-h-[320px] flex-col ${active==='overview'?'gap-2':'gap-4'}`}>
+        <div class={`flex min-h-[320px] flex-col ${active==='value'?'gap-4':'gap-2'}`}>
           {notice ? <p role="status" class="rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800">{notice}</p>
             : <Notice message={error} error />}
           {children}

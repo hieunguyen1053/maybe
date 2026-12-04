@@ -1,4 +1,3 @@
-import type { User } from '../../../config/worker_types'
 import { Icon, type IconName } from '../../components/DS/buttonish'
 
 type Item = { label:string; href:string; icon:IconName }
@@ -37,15 +36,16 @@ function SettingsLink({ item,path }: {item:Item;path:string}) {
   </a>
 }
 
-function Logout({user}:{user:User}) {
-  return <form method="post" action={`/sessions/${user.id}`}>
+function Logout({sessionId}:{sessionId:string}) {
+  return <form method="post" action={`/sessions/${sessionId}`}>
+    <input type="hidden" name="_method" value="delete" />
     <button type="submit" class="flex items-center gap-2 px-3 py-2 rounded-lg whitespace-nowrap text-sm text-destructive hover:bg-surface-hover w-full">
       <Icon name="log-out" color="current" />Logout
     </button>
   </form>
 }
 
-export function SettingsNav({user,path,previous}:{user:User;path:string;previous:string}) {
+export function SettingsNav({path,previous,sessionId}:{path:string;previous:string;sessionId:string}) {
   const back = <a href={previous} class="flex items-center gap-2 px-3 py-2 text-sm font-medium whitespace-nowrap rounded-lg hover:bg-surface-hover"><Icon name="chevron-left" />Back</a>
   return <div class="space-y-4">
     <div class="hidden lg:flex items-center gap-2 p-1.5">
@@ -58,12 +58,12 @@ export function SettingsNav({user,path,previous}:{user:User;path:string;previous
           <hr class="w-full border-tertiary" /></div>
         <ul class="space-y-1">{items.map((item)=><li><SettingsLink item={item} path={path} /></li>)}</ul>
       </section>)}
-      <Logout user={user} />
+      <Logout sessionId={sessionId} />
     </nav>
     <nav id="mobile-settings-nav" class="overflow-x-auto md:hidden" aria-label="Settings" data-controller="preserve-scroll scroll-on-connect">
       <ul class="flex items-center gap-1"><li>{back}</li>
         {sections.flatMap(({items})=>items).map((item)=><li><SettingsLink item={item} path={path} /></li>)}
-        <li><Logout user={user} /></li>
+        <li><Logout sessionId={sessionId} /></li>
       </ul>
     </nav>
   </div>

@@ -41,7 +41,7 @@ if (password === undefined && process.stdin.isTTY) {
 }
 input.close()
 if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 || !name || name.length > 120 || !validPassword(password)) {
-  process.stderr.write('Cần email hợp lệ và mật khẩu tối thiểu 8 ký tự (tối đa 256 byte).\n')
+  process.stderr.write('Cần email hợp lệ và mật khẩu tối thiểu 8 ký tự (tối đa 72 byte).\n')
   process.exit(1)
 }
 

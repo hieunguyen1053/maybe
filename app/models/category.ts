@@ -4,6 +4,7 @@ export const categoryColors = [
 ] as const
 
 export const familyMerchantColors = categoryColors
+export const tagColors = categoryColors
 
 export const categoryIconCodes = [
   'bus', 'circle-dollar-sign', 'ambulance', 'apple', 'award', 'baby', 'battery', 'lightbulb', 'bed-single', 'beer',

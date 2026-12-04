@@ -2,7 +2,7 @@ import type { User } from '../../../config/worker_types'
 import { Buttonish } from '../../components/DS/buttonish'
 import { countries } from '../../models/countries'
 import { Field, Select } from '../layouts/application'
-import { ProfileImage } from './_profile_image'
+import { UserAvatarField } from '../settings/_user_avatar_field'
 
 export function OnboardingSetup({user,family,hasPhoto}: {
   user:User;family:{family_id:string;name:string;country:string};hasPhoto:boolean
@@ -19,7 +19,7 @@ export function OnboardingSetup({user,family,hasPhoto}: {
       <input type="hidden" name="_method" value="patch" />
       <input type="hidden" name="user[redirect_to]" value={owner?'onboarding_preferences':'home'} />
       {!owner&&!user.onboarded_at&&<input type="hidden" name="user[onboarded_at]" value="1" />}
-      <ProfileImage id={user.id} attached={hasPhoto} />
+      <UserAvatarField id={user.id} attached={hasPhoto} />
       <p class="text-sm text-destructive mb-3" role="status" data-onboarding-avatar-target="status"></p>
       <div class="grid md:grid-cols-2 gap-4 mb-4">
         <Field name="user[first_name]" label="First name" placeholder="First name" autocomplete="given-name" value={user.first_name??firstName} required />

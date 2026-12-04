@@ -14,6 +14,7 @@ export default class extends Controller {
   ];
 
   clearFileInput() {
+    this.revokePreview();
     this.inputTarget.value = null;
     this.clearBtnTarget.classList.add("hidden");
     this.placeholderImageTarget.classList.remove("hidden");
@@ -42,7 +43,17 @@ export default class extends Controller {
     this.changeTextTarget.setAttribute("aria-hidden", "false");
     this.uploadTextTarget.setAttribute("aria-hidden", "true");
     this.cameraIconTarget.classList.add("!hidden");
-    this.previewImageTarget.querySelector("img").src =
-      URL.createObjectURL(file);
+    this.revokePreview();
+    this.previewUrl = URL.createObjectURL(file);
+    this.previewImageTarget.querySelector("img").src = this.previewUrl;
+  }
+
+  revokePreview() {
+    if (this.previewUrl) URL.revokeObjectURL(this.previewUrl);
+    this.previewUrl = undefined;
+  }
+
+  disconnect() {
+    this.revokePreview();
   }
 }

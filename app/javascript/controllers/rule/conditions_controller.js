@@ -2,6 +2,7 @@ import { Controller } from "@hotwired/stimulus";
 
 // Connects to data-controller="rule--conditions"
 export default class extends Controller {
+  lastIndex = 0;
   static values = { conditionFilters: Array };
   static targets = [
     "destroyField",
@@ -105,11 +106,13 @@ export default class extends Controller {
     newFormField.classList.add(...priorClasses);
     newFormField.id = priorId;
     newFormField.name = priorName;
+    newFormField.setAttribute("aria-label", el.getAttribute("aria-label") || "Condition value");
 
     return newFormField;
   }
 
   #uniqueKey() {
-    return Date.now();
+    this.lastIndex = Math.max(Date.now(), this.lastIndex + 1);
+    return this.lastIndex;
   }
 }

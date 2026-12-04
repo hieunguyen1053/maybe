@@ -1,6 +1,6 @@
 import { Controller } from "@hotwired/stimulus";
 import * as d3 from "d3";
-import { sankey, sankeyLinkHorizontal } from "d3-sankey";
+import { sankey } from "d3-sankey";
 
 // Connects to data-controller="sankey-chart"
 export default class extends Controller {
@@ -8,7 +8,8 @@ export default class extends Controller {
     data: Object,
     nodeWidth: { type: Number, default: 15 },
     nodePadding: { type: Number, default: 20 },
-    currencySymbol: { type: String, default: "$" }
+    currencySymbol: { type: String, default: "$" },
+    formatted: Object
   };
 
   connect() {
@@ -19,15 +20,29 @@ export default class extends Controller {
 
   disconnect() {
     this.resizeObserver?.disconnect();
+    this.resizeObserver = undefined;
+  }
+
+  dataValueChanged() {
+    if (this.resizeObserver) this.#draw();
+  }
+
+  formattedValueChanged() {
+    if (this.resizeObserver) this.#draw();
+  }
+
+  #format(value) {
+    return this.formattedValue?.[String(value)] ?? this.currencySymbolValue + Number(value).toLocaleString(undefined, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    });
   }
 
   #draw() {
     const { nodes = [], links = [] } = this.dataValue || {};
 
-    if (!nodes.length || !links.length) return;
-
-    // Clear previous SVG
     d3.select(this.element).selectAll("svg").remove();
+    if (!nodes.length || !links.length) return;
 
     const width = this.element.clientWidth || 600;
     const height = this.element.clientHeight || 400;
@@ -109,7 +124,7 @@ export default class extends Controller {
       .attr("stroke", (d, i) => `url(#link-gradient-${d.source.index}-${d.target.index}-${i})`)
       .attr("stroke-width", (d) => Math.max(1, d.width))
       .append("title")
-      .text((d) => `${nodes[d.source.index].name} → ${nodes[d.target.index].name}: ${this.currencySymbolValue}${Number.parseFloat(d.value).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${d.percentage}%)`);
+      .text((d) => `${nodes[d.source.index].name} → ${nodes[d.target.index].name}: ${this.#format(d.value)} (${d.percentage}%)`);
 
     // Draw nodes
     const node = svg
@@ -198,7 +213,7 @@ export default class extends Controller {
           .style("font-size", "0.65rem"); // Explicitly set smaller font size
 
         financialDetailsTspan.append("tspan")
-          .text(stimulusControllerInstance.currencySymbolValue + Number.parseFloat(d.value).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+          .text(stimulusControllerInstance.#format(d.value));
       });
   }
-} 
+}

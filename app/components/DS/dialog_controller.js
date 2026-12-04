@@ -30,4 +30,8 @@ export default class extends Controller {
       Turbo.visit(window.location.href);
     }
   }
+
+  closeOnSuccess(event) {
+    if (event.detail.success) this.close();
+  }
 }

@@ -1,0 +1,517 @@
+{
+  "source": "77b54698",
+  "as_of": "2026-12-03",
+  "results": {
+    "transactions": {
+      "accounts": [
+        {
+          "name": "Checking Account",
+          "type": "Depository",
+          "currency": "VND",
+          "opening_balance": "0",
+          "anchor": null
+        },
+        {
+          "name": "Credit Card",
+          "type": "Depository",
+          "currency": "VND",
+          "opening_balance": "0",
+          "anchor": null
+        },
+        {
+          "name": "Debit Card",
+          "type": "Depository",
+          "currency": "VND",
+          "opening_balance": "0",
+          "anchor": null
+        }
+      ],
+      "categories": [
+        {
+          "name": "Entertainment",
+          "classification": "expense"
+        },
+        {
+          "name": "Food",
+          "classification": "expense"
+        },
+        {
+          "name": "Health",
+          "classification": "expense"
+        },
+        {
+          "name": "Shopping",
+          "classification": "expense"
+        },
+        {
+          "name": "Transportation",
+          "classification": "expense"
+        },
+        {
+          "name": "Utilities",
+          "classification": "expense"
+        }
+      ],
+      "tags": [
+        "Bills",
+        "Car",
+        "Clothing",
+        "Coffee",
+        "Communication",
+        "Date Night",
+        "Dining Out",
+        "Fuel",
+        "Groceries",
+        "Home",
+        "Medicine",
+        "Movies",
+        "Work"
+      ],
+      "entries": [
+        {
+          "name": "Grocery Store",
+          "account": "Checking Account",
+          "date": "2023-05-01",
+          "amount": "89.75",
+          "currency": "VND",
+          "category": "Food",
+          "notes": "Weekly grocery shopping",
+          "tags": [
+            "Groceries"
+          ]
+        },
+        {
+          "name": "Electric Company",
+          "account": "Credit Card",
+          "date": "2023-05-03",
+          "amount": "120.5",
+          "currency": "VND",
+          "category": "Utilities",
+          "notes": "Monthly electricity bill",
+          "tags": [
+            "Bills",
+            "Home"
+          ]
+        },
+        {
+          "name": "Coffee Shop",
+          "account": "Debit Card",
+          "date": "2023-05-05",
+          "amount": "4.25",
+          "currency": "VND",
+          "category": "Food",
+          "notes": "Morning coffee",
+          "tags": [
+            "Coffee",
+            "Work"
+          ]
+        },
+        {
+          "name": "Gas Station",
+          "account": "Credit Card",
+          "date": "2023-05-07",
+          "amount": "45.0",
+          "currency": "VND",
+          "category": "Transportation",
+          "notes": "Fill up car tank",
+          "tags": [
+            "Car",
+            "Fuel"
+          ]
+        },
+        {
+          "name": "Online Retailer",
+          "account": "Credit Card",
+          "date": "2023-05-10",
+          "amount": "79.99",
+          "currency": "VND",
+          "category": "Shopping",
+          "notes": "New shoes purchase",
+          "tags": [
+            "Clothing"
+          ]
+        },
+        {
+          "name": "Restaurant",
+          "account": "Checking Account",
+          "date": "2023-05-12",
+          "amount": "65.3",
+          "currency": "VND",
+          "category": "Food",
+          "notes": "Dinner with partner",
+          "tags": [
+            "Dining Out",
+            "Date Night"
+          ]
+        },
+        {
+          "name": "Mobile Phone Provider",
+          "account": "Debit Card",
+          "date": "2023-05-15",
+          "amount": "55.0",
+          "currency": "VND",
+          "category": "Utilities",
+          "notes": "Monthly phone bill",
+          "tags": [
+            "Bills",
+            "Communication"
+          ]
+        },
+        {
+          "name": "Movie Theater",
+          "account": "Credit Card",
+          "date": "2023-05-18",
+          "amount": "24.0",
+          "currency": "VND",
+          "category": "Entertainment",
+          "notes": "Weekend movie night",
+          "tags": [
+            "Movies"
+          ]
+        },
+        {
+          "name": "Pharmacy",
+          "account": "Debit Card",
+          "date": "2023-05-20",
+          "amount": "32.5",
+          "currency": "VND",
+          "category": "Health",
+          "notes": "Prescription refill",
+          "tags": [
+            "Medicine"
+          ]
+        }
+      ]
+    },
+    "mint": {
+      "accounts": [
+        {
+          "name": "Checking Account",
+          "type": "Depository",
+          "currency": "VND",
+          "opening_balance": "0",
+          "anchor": null
+        },
+        {
+          "name": "Credit Card",
+          "type": "Depository",
+          "currency": "VND",
+          "opening_balance": "0",
+          "anchor": null
+        }
+      ],
+      "categories": [
+        {
+          "name": "Coffee Shops",
+          "classification": "expense"
+        },
+        {
+          "name": "Gas & Fuel",
+          "classification": "expense"
+        },
+        {
+          "name": "Groceries",
+          "classification": "expense"
+        },
+        {
+          "name": "Gym",
+          "classification": "expense"
+        },
+        {
+          "name": "Mortgage & Rent",
+          "classification": "expense"
+        },
+        {
+          "name": "Movies & DVDs",
+          "classification": "expense"
+        },
+        {
+          "name": "Paycheck",
+          "classification": "expense"
+        },
+        {
+          "name": "Restaurants",
+          "classification": "expense"
+        },
+        {
+          "name": "Shopping",
+          "classification": "expense"
+        },
+        {
+          "name": "Utilities",
+          "classification": "expense"
+        }
+      ],
+      "tags": [
+        "Entertainment",
+        "Health",
+        "Income"
+      ],
+      "entries": [
+        {
+          "name": "Grocery Store",
+          "account": "Checking Account",
+          "date": "2023-05-01",
+          "amount": "78.32",
+          "currency": "VND",
+          "category": "Groceries",
+          "notes": "",
+          "tags": []
+        },
+        {
+          "name": "Gas Station",
+          "account": "Credit Card",
+          "date": "2023-05-02",
+          "amount": "45.67",
+          "currency": "VND",
+          "category": "Gas & Fuel",
+          "notes": "",
+          "tags": []
+        },
+        {
+          "name": "Monthly Rent",
+          "account": "Checking Account",
+          "date": "2023-05-03",
+          "amount": "1500.0",
+          "currency": "VND",
+          "category": "Mortgage & Rent",
+          "notes": "",
+          "tags": []
+        },
+        {
+          "name": "Paycheck",
+          "account": "Checking Account",
+          "date": "2023-05-04",
+          "amount": "2500.0",
+          "currency": "VND",
+          "category": "Paycheck",
+          "notes": "",
+          "tags": [
+            "Income"
+          ]
+        },
+        {
+          "name": "Restaurant",
+          "account": "Credit Card",
+          "date": "2023-05-05",
+          "amount": "15.75",
+          "currency": "VND",
+          "category": "Restaurants",
+          "notes": "",
+          "tags": []
+        },
+        {
+          "name": "Online Shopping",
+          "account": "Credit Card",
+          "date": "2023-05-06",
+          "amount": "32.99",
+          "currency": "VND",
+          "category": "Shopping",
+          "notes": "",
+          "tags": []
+        },
+        {
+          "name": "Utility Bill",
+          "account": "Checking Account",
+          "date": "2023-05-07",
+          "amount": "89.5",
+          "currency": "VND",
+          "category": "Utilities",
+          "notes": "",
+          "tags": []
+        },
+        {
+          "name": "Coffee Shop",
+          "account": "Credit Card",
+          "date": "2023-05-08",
+          "amount": "4.25",
+          "currency": "VND",
+          "category": "Coffee Shops",
+          "notes": "",
+          "tags": []
+        },
+        {
+          "name": "Gym Membership",
+          "account": "Checking Account",
+          "date": "2023-05-09",
+          "amount": "49.99",
+          "currency": "VND",
+          "category": "Gym",
+          "notes": "Monthly membership",
+          "tags": [
+            "Health"
+          ]
+        },
+        {
+          "name": "Movie Theater",
+          "account": "Credit Card",
+          "date": "2023-05-10",
+          "amount": "24.5",
+          "currency": "VND",
+          "category": "Movies & DVDs",
+          "notes": "",
+          "tags": [
+            "Entertainment"
+          ]
+        }
+      ]
+    },
+    "trades": {
+      "accounts": [
+        {
+          "name": "Brokerage Account",
+          "type": "Depository",
+          "currency": "VND",
+          "opening_balance": "0",
+          "anchor": null
+        },
+        {
+          "name": "Retirement Account",
+          "type": "Depository",
+          "currency": "VND",
+          "opening_balance": "0",
+          "anchor": null
+        }
+      ],
+      "categories": [],
+      "tags": [],
+      "entries": [
+        {
+          "name": "Buy Apple Inc",
+          "account": "Brokerage Account",
+          "date": "2023-01-15",
+          "amount": "-1502.5",
+          "currency": "VND",
+          "ticker": "AAPL",
+          "qty": "10.0",
+          "price": "150.25"
+        },
+        {
+          "name": "Buy Alphabet Inc",
+          "account": "Retirement Account",
+          "date": "2023-02-03",
+          "amount": "-10503.75",
+          "currency": "VND",
+          "ticker": "GOOGL",
+          "qty": "5.0",
+          "price": "2100.75"
+        },
+        {
+          "name": "Buy Microsoft Corp",
+          "account": "Brokerage Account",
+          "date": "2023-03-10",
+          "amount": "-3682.5",
+          "currency": "VND",
+          "ticker": "MSFT",
+          "qty": "15.0",
+          "price": "245.5"
+        },
+        {
+          "name": "Buy Amazon.com Inc",
+          "account": "Brokerage Account",
+          "date": "2023-04-05",
+          "amount": "-25600.0",
+          "currency": "VND",
+          "ticker": "AMZN",
+          "qty": "8.0",
+          "price": "3200.0"
+        },
+        {
+          "name": "Buy Tesla Inc",
+          "account": "Retirement Account",
+          "date": "2023-05-20",
+          "amount": "-3615.0",
+          "currency": "VND",
+          "ticker": "TSLA",
+          "qty": "20.0",
+          "price": "180.75"
+        },
+        {
+          "name": "Sell Apple Inc",
+          "account": "Brokerage Account",
+          "date": "2023-06-15",
+          "amount": "852.5",
+          "currency": "VND",
+          "ticker": "AAPL",
+          "qty": "-5.0",
+          "price": "170.5"
+        },
+        {
+          "name": "Sell Alphabet Inc",
+          "account": "Retirement Account",
+          "date": "2023-07-02",
+          "amount": "4500.0",
+          "currency": "VND",
+          "ticker": "GOOGL",
+          "qty": "-2.0",
+          "price": "2250.0"
+        },
+        {
+          "name": "Buy NVIDIA Corp",
+          "account": "Brokerage Account",
+          "date": "2023-08-18",
+          "amount": "-5403.0",
+          "currency": "VND",
+          "ticker": "NVDA",
+          "qty": "12.0",
+          "price": "450.25"
+        },
+        {
+          "name": "Sell Microsoft Corp",
+          "account": "Brokerage Account",
+          "date": "2023-09-07",
+          "amount": "2105.25",
+          "currency": "VND",
+          "ticker": "MSFT",
+          "qty": "-7.0",
+          "price": "300.75"
+        },
+        {
+          "name": "Buy Meta Platforms Inc",
+          "account": "Retirement Account",
+          "date": "2023-10-01",
+          "amount": "-7762.5",
+          "currency": "VND",
+          "ticker": "META",
+          "qty": "25.0",
+          "price": "310.5"
+        }
+      ]
+    },
+    "accounts": {
+      "accounts": [
+        {
+          "name": "Emergency Fund",
+          "type": "Depository",
+          "currency": "USD",
+          "opening_balance": "10000.0",
+          "anchor": "2024-12-03"
+        },
+        {
+          "name": "Main Checking Account",
+          "type": "Depository",
+          "currency": "USD",
+          "opening_balance": "5000.0",
+          "anchor": "2024-12-03"
+        },
+        {
+          "name": "Retirement Portfolio",
+          "type": "Investment",
+          "currency": "USD",
+          "opening_balance": "75000.0",
+          "anchor": "2024-12-03"
+        },
+        {
+          "name": "Rewards Credit Card",
+          "type": "CreditCard",
+          "currency": "USD",
+          "opening_balance": "1500.0",
+          "anchor": "2024-12-03"
+        }
+      ],
+      "categories": [],
+      "tags": [],
+      "entries": []
+    }
+  }
+}

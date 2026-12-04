@@ -2,6 +2,7 @@ import { Controller } from "@hotwired/stimulus";
 
 // Connects to data-controller="rules"
 export default class extends Controller {
+  lastIndex = 0;
   static targets = [
     "conditionTemplate",
     "conditionGroupTemplate",
@@ -40,6 +41,11 @@ export default class extends Controller {
     this.effectiveDateInputTarget.value = "";
   }
 
+  enableEffectiveDate() {
+    const radio = this.element.querySelector('[name="rule[effective_date_enabled]"][value="1"]');
+    if (radio && this.effectiveDateInputTarget.value) radio.checked = true;
+  }
+
   #appendTemplate(templateEl, listEl) {
     const html = templateEl.innerHTML.replaceAll(
       "IDX_PLACEHOLDER",
@@ -50,7 +56,8 @@ export default class extends Controller {
   }
 
   #uniqueKey() {
-    return Date.now();
+    this.lastIndex = Math.max(Date.now(), this.lastIndex + 1);
+    return this.lastIndex;
   }
 
   // Updates the prefix visibility of all conditions and condition groups

@@ -15,12 +15,12 @@ export function SecurityShow({user}:{user:User}) {
       <div class="space-y-4">
         <div class="p-3 shadow-border-xs bg-container rounded-lg md:flex md:justify-between md:items-center">
           <div class="flex items-center gap-3">
-            <div class="w-9 h-9 rounded-full bg-gray-25 flex justify-center items-center"><Icon name="shield-check" /></div>
+            <div class="w-9 h-9 rounded-full bg-gray-25 theme-dark:bg-gray-700 flex justify-center items-center"><Icon name="shield-check" /></div>
             <div class="text-sm space-y-1">
               {user.otp_required
-                ? <><p class="text-primary">Two-factor authentication is <span class="font-medium text-green-600">enabled</span></p>
+                ? <><p class="text-primary">Two-factor authentication is <span class="font-medium text-green-600 theme-dark:text-green-400">enabled</span></p>
                     <p class="text-secondary">Your account is protected with an additional layer of security.</p></>
-                : <><p class="text-primary">Two-factor authentication is <span class="font-medium text-red-600">disabled</span></p>
+                : <><p class="text-primary">Two-factor authentication is <span class="font-medium text-red-600 theme-dark:text-red-400">disabled</span></p>
                     <p class="text-secondary">Enable 2FA to add an extra layer of security to your account.</p></>}
             </div>
           </div>

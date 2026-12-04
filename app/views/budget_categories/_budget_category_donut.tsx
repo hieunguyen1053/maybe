@@ -1,5 +1,6 @@
 import { Icon, safeIconName } from '../../components/DS/buttonish'
 import type { budgetCategorySegments } from '../../models/budget_category'
+import { workerColorLabelStyle } from '../shared/color_contrast'
 
 export function BudgetCategoryDonut({name,color,icon,segments}:{
   name:string;color:string;icon?:string;segments:ReturnType<typeof budgetCategorySegments>
@@ -12,8 +13,8 @@ export function BudgetCategoryDonut({name,color,icon,segments}:{
     data-donut-chart-segment-opacity-value="0.2">
     <div class="absolute inset-0 pointer-events-none" data-donut-chart-target="chartContainer"></div>
     <div class="flex justify-center items-center h-full p-1" data-donut-chart-target="contentContainer">
-      <div class="h-full w-full rounded-full flex flex-col items-center justify-center"
-        style={`color:${color};background-color:${translucentColor}`} data-donut-chart-target="defaultContent">
+      <div class="worker-color-label h-full w-full rounded-full flex flex-col items-center justify-center"
+        style={`${workerColorLabelStyle(color)};background-color:${translucentColor}`} data-donut-chart-target="defaultContent">
         {icon ? <Icon name={safeIconName(icon)} size="sm" color="current" /> : <span class="text-sm uppercase">{Array.from(name)[0]}</span>}
       </div>
     </div>

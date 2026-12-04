@@ -86,8 +86,8 @@ export function EntryAvatar({entry}:{entry:TransactionListItem}) {
   if(entry.kind==='transaction'&&entry.merchant_logo_url)
     return <img src={entry.merchant_logo_url} class="h-6 w-6 shrink-0 rounded-full" loading="lazy" alt="" />
   const color='var(--color-gray-500)'
-  return <div class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border"
-    style={`background-color:color-mix(in oklab,${color} 10%,transparent);border-color:color-mix(in oklab,${color} 10%,transparent);color:${color}`}>
+  return <div class="fg-gray flex h-6 w-6 shrink-0 items-center justify-center rounded-full border"
+    style={`background-color:color-mix(in oklab,${color} 10%,transparent);border-color:color-mix(in oklab,${color} 10%,transparent)`}>
     <span class="text-center text-xs font-medium uppercase">{Array.from(entry.name)[0]}</span>
   </div>
 }
@@ -128,7 +128,7 @@ export function TransactionRow({ entry, compact = false,locale='en' }: { entry: 
       {compact?category:<TransactionCategory entry={entry} />}
     </div>
     <div class={`text-right font-medium tabular-nums ${compact ? 'break-all' : 'col-span-5 md:col-span-2 whitespace-nowrap'} ${
-      entry.amount.startsWith('-') ? 'text-green-600' : ''}`}>
+      entry.amount.startsWith('-') ? 'text-green-600 theme-dark:text-green-400' : ''}`}>
       {transfer ? '+/- ' + formatMoney(amount.abs(), entry.currency,{locale}) : formatMoney(amount.negated(), entry.currency,{locale})}</div>
   </>
   if (compact) return <a href={drawer} data-turbo-frame="drawer"

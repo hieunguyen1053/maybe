@@ -12,7 +12,7 @@ export function budgetWizardNavigation(budget:Budget,step:'setup'|'categories',a
     navigation:<nav aria-label="Budget setup"><ul class="flex items-center gap-2">
       {steps.map(({key,name,href,complete},index)=>{
         const current = key===step
-        const color = current?'text-primary':complete?'text-green-600':'text-secondary'
+        const color = current?'text-primary':complete?'text-green-600 theme-dark:text-green-400':'text-secondary'
         const background = current?'bg-primary text-primary':complete?'bg-green-600/10 border-alpha-black-25':'bg-container-inset'
         return <li class="flex items-center gap-2 group">
           <a href={href} aria-current={current?'step':undefined} class="flex items-center gap-3">

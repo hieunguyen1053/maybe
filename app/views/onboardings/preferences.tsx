@@ -25,8 +25,8 @@ export function OnboardingPreferences({user,familyId,currency,dateFormat,theme,d
         <div class="space-y-2">
           <p class="text-secondary text-sm">Example account</p>
           <p class="text-primary font-medium text-2xl">{formatMoney('2325.25',currency,{locale:selectedLocale})}</p>
-          <p class="text-sm"><span class="text-green-500 font-medium">+{formatMoney('78.90',currency,{locale:selectedLocale})}</span>{' '}
-            <span class="text-green-500 font-medium">(+{formatMoney('6.39',currency,{locale:selectedLocale})})</span>{' '}
+          <p class="text-sm"><span class="text-green-500 theme-dark:text-green-400 font-medium">+{formatMoney('78.90',currency,{locale:selectedLocale})}</span>{' '}
+            <span class="text-green-500 theme-dark:text-green-400 font-medium">(+{formatMoney('6.39',currency,{locale:selectedLocale})})</span>{' '}
             <span class="text-secondary">as of {displayDate('2024-10-23',dateFormat)}</span></p>
         </div>
         <div class="flex items-center w-2/5"><div class="h-12 w-full">

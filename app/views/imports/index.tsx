@@ -10,9 +10,9 @@ export type ImportHistoryRow = ImportRow & { account_name: string | null }
 export const importNames = { transactions:'Transaction import', trades:'Trade import', accounts:'Account import', mint:'Mint import' } as const
 const statuses = {
   draft:{label:'In progress',style:'bg-container-inset text-secondary'},
-  processing:{label:'Processing rows',style:'bg-orange-500/5 text-orange-500 animate-pulse'},
-  complete:{label:'Complete',style:'bg-green-500/5 text-green-600'},
-  reverting:{label:'Reverting',style:'bg-orange-500/5 text-orange-500 animate-pulse'},
+  processing:{label:'Processing rows',style:'bg-orange-500/5 text-orange-500 theme-dark:text-orange-400 animate-pulse'},
+  complete:{label:'Complete',style:'bg-green-500/5 text-green-600 theme-dark:text-green-400'},
+  reverting:{label:'Reverting',style:'bg-orange-500/5 text-orange-500 theme-dark:text-orange-400 animate-pulse'},
   failed:{label:'Failed',style:'bg-red-500/5 text-destructive'},
   revert_failed:{label:'Revert failed',style:'bg-red-500/5 text-destructive'},
 }

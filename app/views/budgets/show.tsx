@@ -56,8 +56,8 @@ export function BudgetView({currentMonth,budget,categories,actuals,tab,minMonth,
             <div class="absolute inset-0 pointer-events-none" data-donut-chart-target="chartContainer"></div>
             <div class="flex justify-center items-center h-full" data-donut-chart-target="contentContainer">
               <div class="flex flex-col items-center" data-donut-chart-target="defaultContent">
-                {initialized ? <><div class="text-gray-600 text-sm mb-2">Spent</div>
-                  <div class={`mb-2 text-3xl font-medium ${remaining.lt(0) ? 'text-red-500' : 'text-primary'}`}>{formatMoney(actuals.expenses.total, currency,{locale})}</div>
+                {initialized ? <><div class="text-gray-600 theme-dark:text-gray-300 text-sm mb-2">Spent</div>
+                  <div class={`mb-2 text-3xl font-medium ${remaining.lt(0) ? 'text-red-500 theme-dark:text-red-400' : 'text-primary'}`}>{formatMoney(actuals.expenses.total, currency,{locale})}</div>
                   <Buttonish href={path + '/edit'} variant="secondary" icon="pencil">of {formatMoney(budgeted, currency,{locale})}</Buttonish></> :
                   <><div class="text-subdued text-3xl mb-2">{formatMoney('0', currency,{locale})}</div><Buttonish href={path + '/edit'} icon="plus">New budget</Buttonish></>}
               </div>
@@ -67,7 +67,7 @@ export function BudgetView({currentMonth,budget,categories,actuals,tab,minMonth,
                     <span class="w-1 h-3 rounded-xl" style={`background-color:${category.color}`} aria-hidden="true" />
                     <span class="text-sm text-secondary">{category.name}</span>
                   </div>
-                  <span class={`text-3xl font-medium ${actual(category).gt(category.amount)?'text-red-500':'text-primary'}`}>
+                  <span class={`text-3xl font-medium ${actual(category).gt(category.amount)?'text-red-500 theme-dark:text-red-400':'text-primary'}`}>
                     {formatMoney(actual(category),category.currency,{locale})}
                   </span>
                   <Buttonish href={`${path}/budget_categories`} variant="secondary" icon="pencil">of {formatMoney(category.amount,category.currency,{precision:0,locale})}</Buttonish>

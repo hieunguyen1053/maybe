@@ -19,7 +19,7 @@ export function AccountRow({account,editPath,color,syncing,locale}:{
     <div class="flex items-center gap-3">
       <AccountLogo name={account.name} color={color} />
       <div>{deleting
-        ? <p class="text-sm font-medium text-primary">{account.name} <span class="text-red-500 animate-pulse">(deletion in progress...)</span></p>
+        ? <p class="text-sm font-medium text-primary">{account.name} <span class="text-red-500 theme-dark:text-red-400 animate-pulse">(deletion in progress...)</span></p>
         : <><a href={path} data-turbo-frame="_top" class={`${textColor} text-sm font-medium hover:underline`}>{account.name}</a>
           <p class="text-sm text-secondary truncate">{accountSubtypeLabel(account,'long')}</p></>}
       </div>

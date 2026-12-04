@@ -18,7 +18,9 @@ profileRoutes.get('/settings/profile',async(c)=>{
     first(db,'SELECT user_id FROM avatars WHERE user_id=?',c.get('user').id),
   ])
   if (!family) throw new InputError('Household not found.',404)
-  return render(c,'Account',<ProfileShow user={c.get('user')} family={family} members={members} hasProfileImage={Boolean(avatar)} />)
+  const ownerAccess = c.get('trueUser')?.role==='owner' ? c.get('impersonation') : undefined
+  return render(c,'Account',<ProfileShow user={c.get('user')} family={family} members={members} hasProfileImage={Boolean(avatar)}
+    ownerAccess={ownerAccess} />)
 })
 
 profileRoutes.post('/settings/profile',async(c)=>{

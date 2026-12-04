@@ -51,7 +51,7 @@ export function TradeDrawer({ entry, ticker, marketPrice, today, draft = {}, err
           <p class="text-secondary">This action cannot be undone</p></div>
           <form method="post" action={action} data-turbo-frame="_top" data-turbo-confirm={JSON.stringify({ title:'Delete Trade?',body:'This action cannot be undone',confirmText:'Delete',variant:'destructive' })}>
             <input type="hidden" name="_method" value="delete" />
-            <button type="submit" class="rounded-lg px-3 py-2 text-red-500 text-sm font-medium border border-secondary">Delete</button>
+            <button type="submit" class="rounded-lg px-3 py-2 text-red-500 theme-dark:text-red-400 text-sm font-medium border border-secondary">Delete</button>
           </form>
         </div>
       </details>

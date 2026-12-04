@@ -35,7 +35,7 @@ export function ImportRowForm({ record, row }: { record: ImportRow; row: Validat
             {error && <><button type="button" aria-label={error} class="absolute right-2 top-1/2 -translate-y-1/2 text-destructive md:hidden"
               data-action="click->mobile-cell-interaction#toggleErrorMessage" data-mobile-cell-interaction-target="errorIcon">
               <Icon name="triangle-alert" size="sm" color="current" /></button>
-              <div role="tooltip" class="absolute z-20 bottom-full left-2 right-2 hidden rounded-md border border-red-200 bg-red-50 p-2 text-xs text-red-700"
+              <div role="tooltip" class="absolute z-20 bottom-full left-2 right-2 hidden rounded-md border border-red-200 bg-red-50 p-2 text-xs text-red-700 theme-dark:border-red-700 theme-dark:bg-red-900 theme-dark:text-red-100"
                 data-mobile-cell-interaction-target="errorTooltip">{error}</div></>}
             <div aria-hidden="true" class="absolute inset-0 bg-primary/5 pointer-events-none opacity-0 transition-opacity" data-mobile-cell-interaction-target="highlight" />
           </div>

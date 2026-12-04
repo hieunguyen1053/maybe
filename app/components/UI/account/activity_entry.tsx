@@ -4,6 +4,7 @@ import { EntryAvatar, entryUrl, OneTimeMarker, TransferMatchActions, type Transa
 import { ValuationRow } from '../../../views/valuations/_valuation'
 import { TransactionCategory } from '../../../views/transactions/_transaction_category'
 import { isTransferTransaction } from '../../../models/transaction'
+import { workerColorLabelStyle } from '../../../views/shared/color_contrast'
 
 export function ActivityEntry({ entry,locale }: { entry: TransactionListItem;locale?:string }) {
   if (entry.kind==='valuation') return <ValuationRow entry={entry} locale={locale} />
@@ -13,7 +14,8 @@ export function ActivityEntry({ entry,locale }: { entry: TransactionListItem;loc
   const amount = new Money(entry.amount)
   const color = entry.category_color ?? (trade ? '#e99537' : 'var(--color-gray)')
   const category = entry.category_name ?? (trade ? 'Trade' : entry.transfer_id ? 'Transfer' : 'Uncategorized')
-  const rowColor = entry.excluded ? trade ? 'text-gray-400 bg-gray-25' : 'opacity-50 text-gray-400' : 'text-primary'
+  const rowColor = entry.excluded ? trade ? 'text-gray-400 bg-gray-25 theme-dark:text-gray-300 theme-dark:bg-gray-800'
+    : 'opacity-50 text-gray-400 theme-dark:opacity-100 theme-dark:text-gray-400' : 'text-primary'
   const accountLabel = entry.transaction_kind === 'loan_payment' ? `Loan Payment • ${entry.account_name}`
     : isTransferTransaction(entry) ? `Transfer • ${entry.account_name}` : undefined
 
@@ -35,10 +37,10 @@ export function ActivityEntry({ entry,locale }: { entry: TransactionListItem;loc
         </div>
       </div>
       <div class={`${trade?'col-span-2 flex items-center':'col-span-2 hidden lg:flex items-center'} min-w-0`}>{trade
-        ? <span class="flex items-center gap-1 rounded-full border px-1.5 py-1 text-sm font-medium truncate"
-          style={`background-color:color-mix(in oklab, ${color} 10%, transparent);border-color:color-mix(in oklab, ${color} 10%, transparent);color:${color}`}>{category}</span>
+        ? <span class="worker-color-label flex items-center gap-1 rounded-full border px-1.5 py-1 text-sm font-medium truncate"
+          style={`${workerColorLabelStyle(color)};background-color:color-mix(in oklab, ${color} 10%, transparent);border-color:color-mix(in oklab, ${color} 10%, transparent)`}>{category}</span>
         : <TransactionCategory entry={entry} />}</div>
-      <div class={`justify-self-end whitespace-nowrap ${trade?'col-span-2 text-sm font-medium':'col-span-4 lg:col-span-2'} ${amount.isNegative() ? 'text-green-600' : ''}`}>
+      <div class={`justify-self-end whitespace-nowrap ${trade?'col-span-2 text-sm font-medium':'col-span-4 lg:col-span-2'} ${amount.isNegative() ? 'text-green-600 theme-dark:text-green-400' : ''}`}>
         {formatMoney(amount.negated(),entry.currency,{locale})}
       </div>
     </div>

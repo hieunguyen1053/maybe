@@ -20,7 +20,7 @@ function TransferLegDetails({ entry, direction, locale }: { entry: TransferLeg; 
     <dl class="flex items-center gap-2 justify-between"><dt class="text-secondary">Date</dt>
       <dd class="font-medium">{displayLongDate(entry.date,locale)}</dd></dl>
     <dl class="flex items-center gap-2 justify-between"><dt class="text-secondary">Amount</dt>
-      <dd class={incoming ? 'font-medium text-green-500' : 'font-medium text-red-500'}>
+      <dd class={incoming ? 'font-medium text-green-500 theme-dark:text-green-400' : 'font-medium text-red-500 theme-dark:text-red-400'}>
         {incoming ? '+' : ''}{formatMoney(amount.isZero() ? '0' : amount.negated(), entry.currency,{locale})}</dd></dl>
   </div>
 }
@@ -68,7 +68,7 @@ export function TransferDrawer({ id, inflow, outflow, notes, categories, locale,
           <form method="post" action={action} data-turbo-frame="_top"
             data-turbo-confirm={JSON.stringify({title:'Remove transfer?',body:'Both transactions will remain in their accounts.',confirmText:'Remove transfer',variant:'destructive'})}>
             <input type="hidden" name="_method" value="delete" />
-            <button type="submit" class="rounded-lg px-3 py-2 whitespace-nowrap text-red-500 text-sm font-medium border border-secondary">Remove transfer</button>
+            <button type="submit" class="rounded-lg px-3 py-2 whitespace-nowrap text-red-500 theme-dark:text-red-400 text-sm font-medium border border-secondary">Remove transfer</button>
           </form>
         </div></div>
       </details>

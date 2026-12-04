@@ -12,7 +12,7 @@ export function BudgetCategoryShow({
 }) {
   const actualAmount=new Money(actual)
   const available=new Money(budgeted).minus(actualAmount)
-  const status = available.isNegative() ? {icon:'circle-alert',color:'text-red-500',label:'overspent'} as const :
+  const status = available.isNegative() ? {icon:'circle-alert',color:'text-red-500 theme-dark:text-red-400',label:'overspent'} as const :
     available.isZero() ? {icon:'circle-x',color:'text-orange-500',label:'left'} as const :
     {icon:'circle-check',color:'text-green-500',label:'left'} as const
   const header = <div class="flex items-center gap-3 pr-10">
@@ -48,7 +48,7 @@ export function BudgetCategoryShow({
       <details open><summary class={summary}>Recent Transactions</summary>
         <div class="space-y-2 px-3 py-4">
           {recent.length ? <ul class="mb-4 space-y-3">{recent.map((entry,index)=><li class="flex gap-4 text-sm">
-            <div class="flex flex-col items-center gap-1.5 pt-2"><div class="h-1.5 w-1.5 rounded-full bg-gray-300"></div>
+            <div class="flex flex-col items-center gap-1.5 pt-2"><div class="h-1.5 w-1.5 rounded-full bg-gray-300 theme-dark:bg-gray-600"></div>
               {index<recent.length-1&&<div class="h-12 w-px bg-alpha-black-200"></div>}</div>
             <div class="flex w-full justify-between gap-3"><div><p class="text-xs uppercase text-secondary">
               {new Intl.DateTimeFormat('en',{month:'short',day:'2-digit',timeZone:'UTC'}).format(new Date(entry.date+'T00:00:00Z'))}</p>

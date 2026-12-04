@@ -1,5 +1,6 @@
-import type { User } from '../../../../config/worker_types'
+import type { ImpersonationContext, User } from '../../../../config/worker_types'
 import { Buttonish, Icon, TurboFrame } from '../../../components/DS/buttonish'
+import { OwnerAccessForms } from '../../impersonation/banners'
 import { Field, resourceDeletionConfirm } from '../../layouts/application'
 import { SettingsSection } from '../_section'
 import { UserAvatarField } from '../_user_avatar_field'
@@ -7,7 +8,7 @@ import { UserAvatarField } from '../_user_avatar_field'
 export type Household = { family_id:string; name:string }
 export type Member = { id:string; name:string; role:User['role'] }
 
-export function ProfileShow({user,family,members,hasProfileImage}:{user:User;family:Household;members:Member[];hasProfileImage:boolean}) {
+export function ProfileShow({user,family,members,hasProfileImage,ownerAccess}:{user:User;family:Household;members:Member[];hasProfileImage:boolean;ownerAccess?:ImpersonationContext}) {
   const owner = user.role==='owner'
   const action = '/users/'+user.id
   const [legacyFirst,...legacyLast] = user.name.split(/\s+/)
@@ -53,6 +54,7 @@ export function ProfileShow({user,family,members,hasProfileImage}:{user:User;fam
             <Icon name="plus" />Manage members
           </a>}
         </div>
+        {ownerAccess&&!ownerAccess.active&&(ownerAccess.joinable.length>0||ownerAccess.members.length>0)&&<OwnerAccessForms state={ownerAccess} />}
       </div>
     </SettingsSection>
     {owner&&<SettingsSection title="Data Import/Export">

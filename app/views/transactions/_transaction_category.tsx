@@ -1,5 +1,6 @@
 import { Icon, safeIconName, TurboFrame } from '../../components/DS/buttonish'
 import { Menu } from '../../components/DS/menu'
+import { workerColorLabelStyle } from '../shared/color_contrast'
 import type { TransactionListItem } from './_table'
 
 export const categoryDropdownId = (id:string)=>`category_dropdown_${id}`
@@ -21,8 +22,8 @@ export function TransactionCategory({entry}:{entry:TransactionListItem}) {
   const color = editable ? entry.category_color??'#737373' : payment?'#db5a54':'#444CE7'
   const symbol = editable ? safeIconName(entry.category_icon??'tag') : 'arrow-right-left'
   const tint = `color-mix(in oklab, ${color} 10%, transparent)`
-  const badge = <span class="flex items-center gap-1 rounded-full border px-1.5 py-1 text-sm font-medium"
-    style={{color,backgroundColor:tint,borderColor:tint}}><Icon name={symbol} size="sm" color="current" />
+  const badge = <span class="worker-color-label flex items-center gap-1 rounded-full border px-1.5 py-1 text-sm font-medium"
+    style={`${workerColorLabelStyle(color)};background-color:${tint};border-color:${tint}`}><Icon name={symbol} size="sm" color="current" />
     <span class="truncate">{name}</span></span>
   const params = new URLSearchParams({transaction_id:entry.transaction_id??entry.id})
   if (entry.category_id) params.set('category_id',entry.category_id)

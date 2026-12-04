@@ -3,6 +3,7 @@ import { Buttonish, Icon, safeIconName, type IconName } from '../../../component
 import { Menu } from '../../../components/DS/menu'
 import { AccountLogo } from '../../accounts/_logo'
 import { transactionPageParams, type TransactionPage } from '../../../models/transaction/search_params'
+import { workerColorLabelStyle } from '../../shared/color_contrast'
 
 const options = [
   { key: 'account', label: 'Account', icon: 'layers' }, { key: 'date', label: 'Date', icon: 'calendar' },
@@ -27,7 +28,8 @@ export function TransactionFilters({ state, choices, perPage }: { state: Transac
     const rows = records.map(({name,value=name,color,icon})=><label data-filter-name={name}
       class="filterable-item flex items-center gap-2 p-2 text-sm text-primary">
       <input type="checkbox" class="checkbox checkbox--light" name={`q[${key}][]`} value={value} checked={list(values[key]).includes(value)} />
-      {icon && color ? <span class="inline-flex items-center gap-1 rounded-full px-2 py-1" style={`color:${color};background:color-mix(in oklab,${color} 10%,transparent)`}>
+      {icon && color ? <span class="worker-color-label inline-flex items-center gap-1 rounded-full px-2 py-1"
+        style={`${workerColorLabelStyle(color)};background:color-mix(in oklab,${color} 10%,transparent)`}>
         <Icon name={safeIconName(icon)} size="sm" color="current" />{name}</span> :
         <>{color && <AccountLogo name={name} color={color} size="sm" />}{name}</>}
     </label>)

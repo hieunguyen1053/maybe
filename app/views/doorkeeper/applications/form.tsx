@@ -15,20 +15,20 @@ export function ApplicationForm({ application, action, button='Save application'
     {application&&<input type="hidden" name="_method" value="patch" />}
     {hasErrors&&<Notice message="Whoops! Check your form for possible errors" error />}
     <Field name="doorkeeper_application[name]" label="Name" value={value('name',application?.name??'')} required />
-    {errors('name').map((message)=><p class="text-sm text-red-600">{message}</p>)}
+    {errors('name').map((message)=><p class="text-sm text-red-600 theme-dark:text-red-400">{message}</p>)}
     <label class="grid gap-1.5"><span class="text-sm font-medium">Redirect URI</span>
       <textarea class="form-field__input" name="doorkeeper_application[redirect_uri]" rows={3}>{value('redirect_uri',application?.redirect_uri??'')}</textarea>
-      {errors('redirect_uri').map((message)=><p class="text-sm text-red-600">{message}</p>)}
+      {errors('redirect_uri').map((message)=><p class="text-sm text-red-600 theme-dark:text-red-400">{message}</p>)}
       <span class="text-xs text-secondary">Enter one absolute callback URI per line.</span>
     </label>
     <label class="flex items-center gap-3"><input type="hidden" name="doorkeeper_application[confidential_default]" value="0" />
       <input type="checkbox" name="doorkeeper_application[confidential]" value="1" checked={Boolean(confidential)} />
       <span class="text-sm">Confidential application (can safely store a client secret)</span>
     </label>
-    {errors('confidential').map((message)=><p class="text-sm text-red-600">{message}</p>)}
+      {errors('confidential').map((message)=><p class="text-sm text-red-600 theme-dark:text-red-400">{message}</p>)}
     <div class="grid gap-1.5">
       <Field name="doorkeeper_application[scopes]" label="Scopes" value={value('scope',application?.scope??'')} />
-      {errors('scopes').map((message)=><p class="text-sm text-red-600">{message}</p>)}
+      {errors('scopes').map((message)=><p class="text-sm text-red-600 theme-dark:text-red-400">{message}</p>)}
       <span class="text-xs text-secondary">Separate scopes with spaces. Leave blank to use the default scopes.</span>
     </div>
     <div><button class="button">{button}</button></div>

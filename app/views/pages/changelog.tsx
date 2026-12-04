@@ -12,7 +12,7 @@ export function Changelog({notes,unavailable}:{notes:ReleaseNotes;unavailable:bo
         <div class="w-full md:w-1/3"><div class="md:px-3 flex items-center gap-3">
           {notes.avatar ? <div class="fg-inverse shrink-0 w-9 h-9">
             <img src={notes.avatar} alt="" class="rounded-full w-full h-full object-cover" />
-          </div> : <div class="bg-gray-300 text-gray-600 shrink-0 w-9 h-9 rounded-full flex items-center justify-center text-sm font-medium">
+          </div> : <div class="bg-gray-300 text-gray-600 theme-dark:bg-gray-700 theme-dark:text-gray-200 shrink-0 w-9 h-9 rounded-full flex items-center justify-center text-sm font-medium">
             {notes.username.charAt(0).toUpperCase() || '?'}
           </div>}
           <div>

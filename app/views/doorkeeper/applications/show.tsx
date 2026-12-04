@@ -17,7 +17,7 @@ export function ApplicationShow({ application, secret }: { application:OAuthAppl
       })}</dd></div>
     </dl>
     <div class="mt-5 flex justify-end gap-2"><Buttonish href={'/oauth/applications/'+application.id+'/edit'} variant="outline">Edit</Buttonish>
-      <a class="button-secondary text-red-600" href={'/oauth/applications/'+application.id} data-turbo-method="delete"
+      <a class="button-secondary text-red-600 theme-dark:text-red-400" href={'/oauth/applications/'+application.id} data-turbo-method="delete"
         data-turbo-confirm="Delete this OAuth application?">Delete</a></div>
   </div>
 }

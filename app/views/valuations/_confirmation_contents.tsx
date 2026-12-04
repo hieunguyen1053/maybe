@@ -24,7 +24,7 @@ export function ConfirmationContents({ account, day, amount, cash, updating,loca
         <div class="flex justify-between"><dt>Total account value</dt><dd>{formattedAmount}</dd></div>
         <div class="flex justify-between text-xs"><dt>Holdings value</dt><dd>{formatMoney(holdings, account.currency,{locale})}</dd></div>
         <div class="flex justify-between text-xs"><dt>Brokerage cash</dt>
-          <dd class={brokerageCash.isNegative() ? 'text-red-500' : 'text-green-500'}>{formatMoney(brokerageCash, account.currency,{locale})}</dd></div>
+          <dd class={brokerageCash.isNegative() ? 'text-red-500 theme-dark:text-red-400' : 'text-green-500 theme-dark:text-green-400'}>{formatMoney(brokerageCash, account.currency,{locale})}</dd></div>
       </dl>
     </> : <p>{label} {balanceLabel[account.type]} on {formattedDate} to {formattedAmount}.</p>}
     <p>All future transactions and balances will be recalculated based on this {updating ? 'change' : 'update'}.</p>

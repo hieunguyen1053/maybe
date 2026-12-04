@@ -40,7 +40,7 @@ export function HoldingDrawer({ action, account, position, averageCost, marketPr
       <details open><summary class={summary}>History</summary>
         <div class="px-3 py-4 text-sm">{trades.length ? <ul class="space-y-2">
           {trades.map((trade, index) => <li class="flex gap-4 space-y-1">
-            <div aria-hidden="true" class="flex flex-col items-center gap-1.5 pt-2"><div class="rounded-full h-1.5 w-1.5 bg-gray-300" />
+            <div aria-hidden="true" class="flex flex-col items-center gap-1.5 pt-2"><div class="rounded-full h-1.5 w-1.5 bg-gray-300 theme-dark:bg-gray-600" />
               {index < trades.length - 1 && <div class="h-12 w-px bg-alpha-black-200" />}</div>
             <div><p class="text-secondary text-xs uppercase">{displayLongDate(trade.date,locale)}</p>
               <p>{new Money(trade.quantity ?? '0').toFixed()} shares of {position.ticker} at {trade.price === null ? 'Unknown' : formatMoney(trade.price,trade.trade_currency ?? trade.currency,{locale})}</p></div>
@@ -53,7 +53,7 @@ export function HoldingDrawer({ action, account, position, averageCost, marketPr
           <form method="post" action={action}
             data-turbo-confirm={JSON.stringify({ title:'Delete holding?',body:description,confirmText:'Delete',variant:'destructive' })}>
             <input type="hidden" name="_method" value="delete" />
-            <button class="rounded-lg px-3 py-2 text-red-500 text-sm font-medium border border-secondary" type="submit">Delete</button>
+            <button class="rounded-lg px-3 py-2 text-red-500 theme-dark:text-red-400 text-sm font-medium border border-secondary" type="submit">Delete</button>
           </form>
         </div>
       </details>

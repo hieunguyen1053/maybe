@@ -92,7 +92,7 @@ export function Page({ title, user, sessionId, path = '/', fullPath = path, flas
     data-app-layout-target="content" data-ledger-updates-content={liveContent?'true':undefined}>
     <div class="hidden lg:flex gap-2 items-center justify-between mb-6"><div class="flex items-center gap-2">
       <Buttonish variant="icon" icon="panel-left" action="app-layout#toggleLeftSidebar" label="Toggle sidebar" />
-      <div class="py-2 flex items-center gap-2"><a href="/" class="text-sm text-gray-500 font-medium">Home</a><Icon name="chevron-right" size="sm" />
+      <div class="py-2 flex items-center gap-2"><a href="/" class="text-sm text-gray-500 theme-dark:text-gray-400 font-medium">Home</a><Icon name="chevron-right" size="sm" />
         <span class="text-primary font-medium text-sm">{title}</span></div>
     </div></div>
     {children}
@@ -140,7 +140,9 @@ export const Panel: FC<{ id?:string; title?: string; children?: Child }> = ({ id
   <section id={id} class="panel">{title && <h2 class="mb-4">{title}</h2>}{children}</section>
 
 export function Notice({ message, error = false }: { message?: string; error?: boolean }) {
-  return message ? <p role={error ? 'alert' : 'status'} class={'rounded-xl border px-4 py-3 text-sm ' + (error ? 'border-red-200 bg-red-50 text-red-800' : 'border-blue-200 bg-blue-50 text-blue-800')}>{message}</p> : null
+  return message ? <p role={error ? 'alert' : 'status'} class={'rounded-xl border px-4 py-3 text-sm ' +
+    (error ? 'border-red-200 bg-red-50 text-red-800 theme-dark:border-red-700 theme-dark:bg-red-900 theme-dark:text-red-100'
+      : 'border-blue-200 bg-blue-50 text-blue-800 theme-dark:border-blue-700 theme-dark:bg-blue-900 theme-dark:text-blue-100')}>{message}</p> : null
 }
 
 type FieldProps = { id?: string; label: string; name: string; type?: string; value?: string; required?: boolean; disabled?: boolean; autofocus?: boolean; autocomplete?: string; placeholder?: string; min?: number | string; max?: number | string; step?: string | number; minLength?: number; maxLength?: number; inputMode?: 'decimal' | 'numeric'; accept?: string; pattern?: string; 'data-auto-submit-form-target'?: string; 'data-action'?: string; 'data-rule-condition-target'?: string; 'data-color-avatar-target'?: string }
@@ -158,7 +160,7 @@ export function MoneyField({ name, id=name.replace(/[^a-zA-Z0-9_-]/g,'_'), curre
   const code=currencyData(currency)
   const inputValue=rawValue??(value===undefined||value===null||value===''?'':new Money(String(value)).toFixed(code.default_precision))
   const autoTarget=autoSubmit?'auto':undefined
-  const fieldLabel = label && <label class="form-field__label" for={id}>{label}{required&&<span class="text-red-500 ml-0.5">*</span>}</label>
+  const fieldLabel = label && <label class="form-field__label" for={id}>{label}{required&&<span class="text-red-500 theme-dark:text-red-400 ml-0.5">*</span>}</label>
   return <div class={'form-field '+containerClass} data-controller="money-field">
     {labelTooltip ? <div class="flex items-center justify-between">{fieldLabel}<Tooltip text={labelTooltip} /></div> : fieldLabel}
     <div class="form-field__body"><div class="flex items-center gap-1">

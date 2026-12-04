@@ -17,14 +17,14 @@ export function BudgetAllocationProgress({budget,summary,locale='en'}: {budget:B
   const width = over?100:percent.toNumber()
   return <div class="space-y-2 mb-6" id={budgetAllocationProgressId(budget.id)}>
     <div class="flex items-center gap-2">
-      <span class={`rounded-full w-1.5 h-1.5 ${over?'bg-red-500':allocated.gt(0)?'bg-gray-900':'bg-gray-100'}`} />
+      <span class={`rounded-full w-1.5 h-1.5 ${over?'bg-red-500 theme-dark:bg-red-400':allocated.gt(0)?'bg-gray-900 theme-dark:bg-gray-300':'bg-gray-100 theme-dark:bg-gray-700'}`} />
       <p class="text-sm">{over?'> 100% set':`${percent.toFixed(0)}% set`}</p>
-      <p class="ml-auto text-sm"><span class={over?'text-red-500':'text-primary'}>{formatMoney(allocated,budget.currency,{locale})}</span>
+      <p class="ml-auto text-sm"><span class={over?'text-red-500 theme-dark:text-red-400':'text-primary'}>{formatMoney(allocated,budget.currency,{locale})}</span>
         <span class="text-secondary"> / </span><span class="text-secondary">{formatMoney(budgeted,budget.currency,{locale})}</span></p>
     </div>
-    <div class="relative h-1.5 rounded-2xl bg-gray-100"><div class={`absolute inset-0 rounded-2xl ${over?'bg-red-500':'bg-gray-900'}`} style={`width:${width}%`} /></div>
+    <div class="relative h-1.5 rounded-2xl bg-gray-100 theme-dark:bg-gray-700"><div class={`absolute inset-0 rounded-2xl ${over?'bg-red-500 theme-dark:bg-red-400':'bg-gray-900 theme-dark:bg-gray-300'}`} style={`width:${width}%`} /></div>
     <p class="text-sm">{over
-      ? <span class="text-secondary">Budget exceeded by <span class="text-red-500">{formatMoney(remaining.abs(),budget.currency,{locale})}</span></span>
+      ? <span class="text-secondary">Budget exceeded by <span class="text-red-500 theme-dark:text-red-400">{formatMoney(remaining.abs(),budget.currency,{locale})}</span></span>
       : <><span class="text-primary">{formatMoney(remaining,budget.currency,{locale})}</span><span class="text-secondary"> left to allocate</span></>}
     </p>
   </div>

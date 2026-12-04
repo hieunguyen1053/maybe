@@ -143,12 +143,13 @@ function startingBalances(account: Account, opening: ReturnType<typeof resolveOp
 type ReportOptions = {
   month?: string; period?: PeriodKey; flowPeriod?: PeriodKey; accountId?: string | string[]; historyDays?: string[]
   includeTrends?: boolean; includeFamilyHistory?: boolean; accountHistory?:boolean; includePendingAccounts?:boolean
+  includeSettledAccountTrends?: boolean
   chartView?: AccountChartView; groupChart?: GroupChart; holdingSyncDay?: string; latestBalances?:boolean
 }
 
 async function calculate(db: D1Database, day: string, {
   month, period = 'last_30_days', flowPeriod, accountId, historyDays, includeTrends = true, includeFamilyHistory = false, accountHistory=false,
-  includePendingAccounts=false,
+  includePendingAccounts=false, includeSettledAccountTrends=false,
   chartView = 'balance', groupChart, holdingSyncDay = day, latestBalances=false,
 }: ReportOptions = {}): Promise<Dashboard> {
   const end = month ? dateBefore(new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 1)).toISOString().slice(0, 10), 1) : day
@@ -161,7 +162,7 @@ async function calculate(db: D1Database, day: string, {
   const accountQuery:Promise<AccountWithFirstEntry[]> = published?publishedAccounts(db,{withFirstEntry:accountHistory,caseSensitive:includePendingAccounts}):
     includeFamilyHistory?rows<Account>(db,`SELECT * FROM export_accounts
       WHERE family_id=(SELECT family_id FROM family_preferences WHERE id=1) ORDER BY name COLLATE NOCASE,id`):allAccounts(db)
-  const [accounts, entries, rates, prices, ranges, currency] = await Promise.all([
+  const [accounts, entries, rates, prices, ranges, currency, disabledAccounts] = await Promise.all([
     accountQuery,
     allLedger(db,latestBalances?null:dataEnd,published?'published':includeFamilyHistory?'archive':'visible'),
     latestBalances?rows<Rate>(db,'SELECT * FROM market_rates'):
@@ -172,6 +173,8 @@ async function calculate(db: D1Database, day: string, {
     trendDays.length ? rows<LedgerRange & { account_id: string }>(db, `SELECT account_id,${ledgerRangeColumns}
       FROM ledger GROUP BY account_id`) : [],
     familyCurrency(db),
+    includeSettledAccountTrends ? rows<Account>(db,`SELECT * FROM visible_accounts WHERE status='disabled'
+      AND family_id=(SELECT family_id FROM family_preferences WHERE id=1)`) : [],
   ])
   const selectedAccountIds=accountId===undefined?undefined:Array.isArray(accountId)?accountId:[accountId]
   if(selectedAccountIds?.length) {
@@ -198,8 +201,9 @@ async function calculate(db: D1Database, day: string, {
   const sortedByAccount = new Map([...byAccount].map(([id, list]) => [id, list.sort((a, b) =>
     a.date.localeCompare(b.date) || Number(a.kind === 'valuation') - Number(b.kind === 'valuation') ||
     a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))]))
-  const openings = new Map(accounts.map((account) => [account.id, resolveOpeningBalance(sortedByAccount.get(account.id) ?? [], day)]))
-  const holdingsByAccount = new Map(accounts.map((account) => [account.id,
+  const balanceAccounts = [...accounts, ...disabledAccounts]
+  const openings = new Map(balanceAccounts.map((account) => [account.id, resolveOpeningBalance(sortedByAccount.get(account.id) ?? [], day)]))
+  const holdingsByAccount = new Map(balanceAccounts.map((account) => [account.id,
     forwardHoldings(sortedByAccount.get(account.id) ?? [], pricesBySecurity, holdingSyncDay,
       (price, from) => exchangeExact(ratesByKey, price, from, account.currency, holdingSyncDay))]))
 
@@ -329,7 +333,8 @@ async function calculate(db: D1Database, day: string, {
       spent[id] = new Money(spent[id] ?? 0).plus(converted).toFixed()
     }
   }
-  const chartAccounts = accounts.filter((a) => selectedAccountIds ? selectedAccountIds.includes(a.id) : (a.status==='active'||a.status==='draft'))
+  const chartAccounts = selectedAccountIds ? accounts.filter((a) => selectedAccountIds.includes(a.id))
+    : [...visibleBalances, ...disabledAccounts]
   const rangeByAccount = new Map(ranges.map((range) => [range.account_id, range]))
   const trendTotals = trendDays.map(zero)
   const trendStartingTotals = trendDays.map(zero)
@@ -344,8 +349,12 @@ async function calculate(db: D1Database, day: string, {
         .map((date) => [date, dateBefore(date, 1)]))
       const neededDays = [...new Set([...observed.keys(), ...observed.values()])].sort()
       const snapshots = new Map(balanceSeries(account, neededDays, false).map((balance, index) => [neededDays[index], balance]))
+      const disabled = account.status === 'disabled' && !selectedAccountIds
+      // Retain settled balances in history while honoring exclusion of disabled accounts still holding a balance.
+      if (disabled && !new Money(snapshots.get(observationDays.at(-1)!)?.balance ?? 0).isZero()) continue
       observationDays.forEach((observedDay, index) => {
         if (observedDay < opening.date) return
+        if (disabled && trendDays[index] > lastObservation) return
         const snapshot = snapshots.get(observedDay)!
         const start = startingBalances(account, opening, observedDay, snapshot, snapshots.get(observed.get(observedDay)!))
         let value = new Money(snapshot.balance)
@@ -596,7 +605,8 @@ export class FinanceCompute extends DurableObject<Bindings> {
   }
 
   async dashboard(period: PeriodKey, flowPeriod: PeriodKey, accountId?: string, chartView:AccountChartView='balance',includePendingAccounts=false) {
-    return calculate(this.env.DB,await familyToday(this.env.DB),{period,flowPeriod,accountId,chartView,latestBalances:true,includePendingAccounts})
+    return calculate(this.env.DB,await familyToday(this.env.DB),{period,flowPeriod,accountId,chartView,latestBalances:true,
+      includePendingAccounts,includeSettledAccountTrends:accountId===undefined})
   }
 
   async accountGroupTrend(ids: string[], chart: GroupChart) {

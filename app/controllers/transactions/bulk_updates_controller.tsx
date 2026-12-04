@@ -4,6 +4,7 @@ import { familyToday, InputError, rows } from '../../models/application_record'
 import { bulkTransactions, type Category, type Merchant, type Tag } from '../../models/ledger'
 import { BulkUpdateDrawer } from '../../views/transactions/bulk_updates/new'
 import { backPath, form, redirect } from '../application_controller'
+import { redirectToTransactionCalendar } from './calendar_navigation'
 
 export const bulkUpdateRoutes = new Hono<Environment>()
 
@@ -27,5 +28,6 @@ bulkUpdateRoutes.post('/transactions/bulk_update', async (c) => {
     ids:data['bulk_update[entry_ids][]'], action:'update', date:data['bulk_update[date]'], notes:data['bulk_update[notes]'],
     category_id:data['bulk_update[category_id]'], merchant_id:data['bulk_update[merchant_id]'], tag_ids:data['bulk_update[tag_ids][]'],
   })
-  return redirect(c, backPath(c, '/transactions'), `${count} transactions updated`)
+  const message = `${count} transactions updated`
+  return redirectToTransactionCalendar(c, message) ?? redirect(c, backPath(c, '/transactions'), message)
 })

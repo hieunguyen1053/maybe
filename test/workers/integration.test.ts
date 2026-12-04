@@ -756,6 +756,10 @@ describe('iFinance in the Workers runtime', () => {
       expect(await list.text()).not.toContain('id="transaction-calendar-day"')
       const markup = await (await web(path, session)).text()
       expect(selected(markup, day)).toBe(true)
+      expect(markup).toContain('data-bulk-select-target="page"')
+      expect(markup).toContain('data-bulk-select-target="row"')
+      expect(markup).toContain('aria-label="Change category for Calendar navigation original"')
+      expect(markup).toContain('id="bulk_transaction_edit_drawer"')
       const next = link(markup, 'Next month')
       expect(next.searchParams.get('month')).toBe('2024-01')
       expect(next.searchParams.get('day')).toBe('2024-01-01')
@@ -789,6 +793,25 @@ describe('iFinance in the Workers runtime', () => {
       expect(refreshed).toContain('title="Expenses ' + formatMoney('40', 'VND') + '"')
       const deleted = await mutate({ _method: 'delete' })
       expect(await deleted.text()).toContain('notice=Transaction+deleted#transaction-calendar-day')
+      expect(await (await web(path, session)).text()).toContain('No transactions for this day')
+
+      const bulkEntry = await saveTransaction(db, { name: 'Calendar navigation bulk', amount: '10', date: day, account_id: account })
+      const bulk = (action: string, fields: Record<string, string>) => app.fetch(host + '/transactions/' + action, {
+        method: 'POST', redirect: 'manual', body: new URLSearchParams(fields),
+        headers: { Cookie: session, Origin: host, Referer: host + path },
+      })
+      const updated = await bulk('bulk_update', { 'bulk_update[entry_ids][]': bulkEntry, 'bulk_update[notes]': 'Edited from Calendar' })
+      expect(updated.status).toBe(303)
+      const updatedUrl = new URL(updated.headers.get('Location')!, host)
+      expect(updatedUrl.searchParams.get('q[search]')).toBe('Calendar navigation')
+      expect(updatedUrl.searchParams.get('day')).toBe(day)
+      expect(updatedUrl.hash).toBe('#transaction-calendar-day')
+      const updatedDrawer = await app.fetch(host + '/transactions/' + bulkEntry, { headers: { Cookie: session, 'Turbo-Frame': 'drawer' } })
+      expect(await updatedDrawer.text()).toContain('Edited from Calendar')
+
+      const removed = await bulk('bulk_deletion', { 'bulk_delete[entry_ids][]': bulkEntry })
+      expect(removed.status).toBe(303)
+      expect(removed.headers.get('Location')).toContain('notice=1+transaction+deleted#transaction-calendar-day')
       expect(await (await web(path, session)).text()).toContain('No transactions for this day')
     } finally {
       await db.batch([sql(db, 'DELETE FROM accounts WHERE id=?', account), touchLedger(db)])

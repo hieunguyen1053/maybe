@@ -27,8 +27,8 @@ export function TransferMatchActions({ entry }: { entry: TransactionListItem }) 
   if (entry.transfer_status !== 'pending') return null
   const action = `/transfers/${entry.transfer_id}`
   const statusPath = (status:string)=>action+'?'+new URLSearchParams({'transfer[status]':status})
-  return <div id={id} class="mt-1 flex items-center gap-1 text-xs text-secondary">
-    <span class="rounded-full bg-surface-inset px-2 py-0.5">Auto-matched</span>
+  return <div id={id} class="mt-1 flex flex-wrap items-center gap-1 text-xs text-secondary">
+    <span class="max-w-full rounded-full bg-surface-inset px-2 py-0.5 wrap-anywhere">Auto-matched</span>
     <form method="post" action={statusPath('confirmed')} data-turbo-frame="_top">
       <input type="hidden" name="_method" value="patch" />
       <button type="submit" class="flex items-center hover:text-primary" title="Confirm match" aria-label="Confirm transfer match"><Icon name="check" size="sm" color="current" /></button>
@@ -40,17 +40,17 @@ export function TransferMatchActions({ entry }: { entry: TransactionListItem }) 
   </div>
 }
 
-const compactColumns = 'grid grid-cols-[minmax(0,1fr)_minmax(0,42%)] gap-2 @min-[20rem]/day-panel:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,38%)]'
+const compactColumns = 'grid grid-cols-[minmax(0,1fr)_minmax(0,38%)] gap-2 @min-[26rem]/day-panel:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,32%)]'
 const columnHeadings = 'text-xs uppercase font-medium text-secondary'
 const rowDividers = 'divide-y divide-gray-100 theme-dark:divide-gray-700'
 
 export function TransactionTableHeader({ compact = false }: { compact?: boolean }) {
-  if (compact) return <div class={`${compactColumns} ${columnHeadings} bg-container-inset px-3 py-2`}>
-    <p>Transaction</p><p class="hidden @min-[20rem]/day-panel:block">Category</p><p class="text-right">Amount</p>
-  </div>
-
   const selectPage = <input type="checkbox" class="checkbox checkbox--light" aria-label="Select all"
     data-bulk-select-target="page" data-action="bulk-select#togglePageSelection" />
+  if (compact) return <div class={`${compactColumns} ${columnHeadings} bg-container-inset px-3 py-2`}>
+    <div class="flex min-w-0 items-center gap-2">{selectPage}<p class="wrap-anywhere">Transaction</p></div>
+    <p class="hidden @min-[26rem]/day-panel:block">Category</p><p class="text-right">Amount</p>
+  </div>
   return <>
     <div class={`grid-cols-12 bg-container-inset rounded-xl px-5 py-3 ${columnHeadings} items-center mb-4 hidden md:grid`}>
       <div class="pl-0.5 col-span-8 flex items-center gap-4">{selectPage}<p>Transaction</p></div>
@@ -65,17 +65,17 @@ export function TransactionDayGroup({ date, entries, compact = false, titleId, c
 }) {
   const heading = displayLongDate(date,locale)
   const rows = entries.map((entry) => <TransactionRow entry={entry} compact={compact} locale={locale} />)
-  return <div id={compact ? undefined : `entry-group-${date}`} class="rounded-xl bg-container-inset p-1"
-    data-bulk-select-target={compact ? undefined : 'group'}>
+  return <div id={`entry-group-${date}`} class="rounded-xl bg-container-inset p-1"
+    data-bulk-select-target="group">
     <div class={`flex items-center justify-between py-2 text-xs font-medium text-secondary ${compact ? 'px-3' : 'px-4'}`}>
       <div class="flex items-center gap-4 pl-0.5">
-        {!compact && <input type="checkbox" id={`selection_entry_${date}`} data-action="bulk-select#toggleGroupSelection"
+        {(!compact || rows.length > 0) && <input type="checkbox" id={`selection_entry_${date}`} data-action="bulk-select#toggleGroupSelection"
           class="checkbox checkbox--light" aria-label={`Select ${heading}`} />}
         <h3 id={titleId} class="space-x-1.5 uppercase"><span>{heading}</span><span>·</span><span>{entries.length}</span></h3>
       </div>
       {!compact && <div id={`entry-group-${date}-totals`}>{entryTotalsByCurrency(entries,locale)}</div>}
     </div>
-    <div class={`rounded-xl bg-container shadow-border-xs ${compact ? 'overflow-hidden' : rowDividers}`}>
+    <div class={`rounded-xl bg-container shadow-border-xs ${compact ? '' : rowDividers}`}>
       {children}
       {compact && rows.length ? <div class={rowDividers}>{rows}</div> : rows}
     </div>
@@ -100,40 +100,36 @@ export function OneTimeMarker({entry}:{entry:TransactionListItem}) {
 
 export function TransactionRow({ entry, compact = false,locale='en' }: { entry: TransactionListItem; compact?: boolean;locale?:string }) {
   const amount = new Money(entry.amount)
-  const category = entry.category_name ?? (entry.transfer_id ? 'Transfer' : 'Uncategorized')
   const drawer = entryUrl(entry)
   const transfer = isTransferTransaction(entry)
   const accountLabel = transfer ? `${entry.transaction_kind==='loan_payment'?'Loan Payment':'Transfer'} • ${entry.account_name}` : undefined
   const row = <>
-    <div class={compact ? 'min-w-0' : 'col-span-7 md:col-span-8 flex items-center gap-3 min-w-0'}>
-      {!compact && <input type="checkbox" class="checkbox checkbox--light" aria-label={`Select ${entry.name}`} value={entry.id}
-        data-bulk-select-target="row" data-action="bulk-select#toggleRowSelection" data-id={entry.id} disabled={Boolean(entry.transfer_id)} />}
-      <div class="flex min-w-0 items-center gap-2">
+    <div class={compact ? 'col-start-1 row-start-1 flex min-w-0 items-start gap-2' : 'col-span-7 md:col-span-8 flex items-center gap-3 min-w-0'}>
+      <input type="checkbox" class="checkbox checkbox--light shrink-0" aria-label={`Select ${entry.name}`} value={entry.id}
+        data-bulk-select-target="row" data-action="bulk-select#toggleRowSelection" data-id={entry.id} disabled={Boolean(entry.transfer_id)} />
+      <div class={`flex min-w-0 gap-2 ${compact ? 'items-start' : 'items-center'}`}>
         <EntryAvatar entry={entry} />
         <div class="min-w-0">
           <div class="flex min-w-0 items-center gap-1">
-            {compact ? <span class="block truncate font-medium group-hover:underline" title={entry.name}>{entry.name}</span>
-              : <a href={drawer} data-turbo-frame="drawer" class="block truncate font-medium hover:underline">{entry.name}</a>}
+            <a href={drawer} data-turbo-frame="drawer" class={`block font-medium hover:underline ${compact ? 'min-w-0 wrap-anywhere' : 'truncate'}`}>{entry.name}</a>
             <OneTimeMarker entry={entry} />
             {!compact && <TransferMatchActions entry={entry} />}
           </div>
-          <span class={compact ? 'block truncate text-xs text-secondary' : 'text-xs text-secondary'}>
+          <span class={compact ? 'block wrap-anywhere text-xs text-secondary' : 'text-xs text-secondary'}>
             {accountLabel ? accountLabel : <a href={`/accounts/${entry.account_id}?tab=transactions`} data-turbo-frame="_top" class="hover:underline">{entry.account_name}</a>}
           </span>
-          {compact && <span class="block truncate text-xs text-secondary @min-[20rem]/day-panel:hidden" title={category}>{category}</span>}
+          {compact && <TransferMatchActions entry={entry} />}
         </div>
       </div>
     </div>
-    <div class={`hidden text-secondary ${compact ? 'truncate @min-[20rem]/day-panel:block' : 'md:block md:col-span-2 min-w-0'}`}>
-      {compact?category:<TransactionCategory entry={entry} />}
+    <div class={`min-w-0 text-secondary ${compact ? 'col-start-1 row-start-2 @min-[26rem]/day-panel:col-start-2 @min-[26rem]/day-panel:row-start-1' : 'hidden md:block md:col-span-2'}`}>
+      <TransactionCategory entry={entry} />
     </div>
-    <div class={`text-right font-medium tabular-nums ${compact ? 'break-all' : 'col-span-5 md:col-span-2 whitespace-nowrap'} ${
+    <div class={`text-right font-medium tabular-nums ${compact ? 'col-start-2 row-start-1 wrap-anywhere @min-[26rem]/day-panel:col-start-3' : 'col-span-5 md:col-span-2 whitespace-nowrap'} ${
       entry.amount.startsWith('-') ? 'text-green-600 theme-dark:text-green-400' : ''}`}>
       {transfer ? '+/- ' + formatMoney(amount.abs(), entry.currency,{locale}) : formatMoney(amount.negated(), entry.currency,{locale})}</div>
   </>
-  if (compact) return <a href={drawer} data-turbo-frame="drawer"
-    class={`${compactColumns} group items-center px-3 py-2 text-sm hover:bg-surface-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-500`}>{row}</a>
-  return <TurboFrame id={`entry_${entry.id}`}><TurboFrame id={`transaction_${entry.id}`}>
-    <div class="grid grid-cols-12 px-4 py-3 items-center text-sm gap-2">{row}</div>
+  return <TurboFrame id={`entry_${entry.id}`} classes={compact ? 'block' : undefined}><TurboFrame id={`transaction_${entry.id}`}>
+    <div class={compact ? `${compactColumns} items-start px-3 py-2 text-sm` : 'grid grid-cols-12 px-4 py-3 items-center text-sm gap-2'}>{row}</div>
   </TurboFrame></TurboFrame>
 }

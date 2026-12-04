@@ -1,5 +1,5 @@
 import type { queryEntries } from '../../models/ledger'
-import { Buttonish, Icon, TurboFrame } from '../../components/DS/buttonish'
+import { Buttonish, Icon } from '../../components/DS/buttonish'
 import { formatMoney } from '../../../lib/money'
 import { TransactionDayGroup, TransactionTableHeader } from './_table'
 import { entriesByDate } from '../../helpers/entries_helper'
@@ -7,7 +7,7 @@ import { transactionPageParams, type TransactionPage } from '../../models/transa
 import type { transactionCalendar } from '../../models/transaction/calendar'
 import { pageParams } from '../../models/application_record'
 import { Pagination } from '../shared/_pagination'
-import { bulkEditFrame } from './bulk_updates/new'
+import { TransactionSelectionBar } from './_selection_bar'
 import { TransactionsCalendar } from './_calendar'
 import { TransactionFilters, type TransactionFilterChoices } from './searches/_form'
 
@@ -49,20 +49,7 @@ export function TransactionsIndex({ results, choices, state, calendar, locale }:
       data-bulk-select-plural-label-value="transactions" class="flex flex-col bg-container rounded-xl shadow-border-xs p-4">
       <TransactionFilters choices={choices} state={state} perPage={perPage} />
       {calendar ? <TransactionsCalendar calendar={calendar} state={state} currency={totals.currency} dailyTotals={dailyTotals} locale={locale} /> : <>
-      <div id="entry-selection-bar" data-bulk-select-target="selectionBar" class="flex justify-center hidden">
-        <div class="fixed bottom-30 md:bottom-6 z-10 flex items-center justify-between rounded-xl bg-gray-900 px-4 text-sm text-white md:w-[420px] w-[90%] py-1.5">
-          <div class="flex items-center gap-2"><input type="checkbox" class="checkbox checkbox--dark" data-action="bulk-select#deselectAll" aria-label="Clear selection" />
-            <p data-bulk-select-target="selectionBarText"></p></div>
-          <div class="flex items-center gap-1 text-white">
-            <TurboFrame id={bulkEditFrame} />
-            <a class="p-1.5 rounded-md hover:bg-inverse" href="/transactions/bulk_update/new" aria-label="Edit selected transactions" title="Edit" data-turbo-frame={bulkEditFrame}><Icon name="pencil" /></a>
-            <form action="/transactions/bulk_deletion" method="post" data-turbo-confirm="true" data-turbo-frame="_top">
-              <button type="button" class="p-1.5 rounded-md hover:bg-inverse" aria-label="Delete selected transactions" title="Delete"
-                data-bulk-select-scope-param="bulk_delete" data-action="bulk-select#submitBulkRequest"><Icon name="trash-2" /></button>
-            </form>
-          </div>
-        </div>
-      </div>
+      <TransactionSelectionBar />
       {items.length ? <div class="grow overflow-y-auto">
         <TransactionTableHeader />
         <div class="space-y-6">{byDate.map(([date, entries]) => <TransactionDayGroup date={date} entries={entries} locale={locale} />)}</div>

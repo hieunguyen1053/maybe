@@ -165,3 +165,35 @@ test('gap-fills family chart dates and carries asset and liability balances forw
     await db.batch([sql(db,'DELETE FROM accounts WHERE id IN (?,?)',asset,liability),touchLedger(db)])
   }
 })
+
+test('keeps settled disabled accounts in net worth history through the settlement day',async()=>{
+  const db = env.DB
+  await applyD1Migrations(db,env.TEST_MIGRATIONS)
+  const day = await familyToday(db)
+  const opening = shiftDate(day,-3)
+  const settlement = shiftDate(day,-1)
+  const compute = env.COMPUTE.getByName('report')
+  const baseline = await compute.dashboard('last_7_days','last_30_days')
+  const savings = await saveAccount(db,{name:'Settled savings',type:'depository',currency:'VND',opening_date:opening,opening_balance:'500'})
+  const excluded = await saveAccount(db,{name:'Excluded savings',type:'depository',currency:'VND',opening_date:opening,opening_balance:'900'})
+  try {
+    await saveTransaction(db,{account_id:savings,name:'Savings settlement',date:settlement,amount:'500',currency:'VND'})
+    await db.batch([
+      sql(db,"UPDATE accounts SET status='disabled',active=0 WHERE id IN (?,?)",savings,excluded),
+      touchLedger(db),
+    ])
+    const report = await compute.dashboard('last_7_days','last_30_days')
+    expect(report.net).toBe(baseline.net)
+    expect(report.accounts.map(({id})=>id)).not.toContain(savings)
+    expect(report.trends).toEqual(baseline.trends.map((point)=>{
+      if (point.date < opening || point.date > settlement) return point
+      return {
+        ...point,
+        value:new Money(point.value).plus(point.date < settlement ? 500 : 0).toFixed(),
+        previous:new Money(point.previous).plus(500).toFixed(),
+      }
+    }))
+  } finally {
+    await db.batch([sql(db,'DELETE FROM accounts WHERE id IN (?,?)',savings,excluded),touchLedger(db)])
+  }
+})

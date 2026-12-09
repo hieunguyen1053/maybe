@@ -10,11 +10,13 @@ export default class extends Controller {
   documentClickHandler = null;
 
   connect() {
+    if (!this.hasErrorTooltipTarget) return;
     this.documentClickHandler = this.handleDocumentClick.bind(this);
     document.addEventListener('click', this.documentClickHandler);
   }
 
   disconnect() {
+    if (this.touchTimeout) clearTimeout(this.touchTimeout);
     if (this.documentClickHandler) {
       document.removeEventListener('click', this.documentClickHandler);
     }
@@ -146,4 +148,4 @@ export default class extends Controller {
     const container = field.closest('div');
     return container ? container.querySelector('[data-mobile-cell-interaction-target="highlight"]') : null;
   }
-} 
+}

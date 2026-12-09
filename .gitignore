@@ -106,3 +106,9 @@ scripts/
 .windsurfrules
 .cursor/rules/dev_workflow.mdc
 .cursor/rules/taskmaster.mdc
+
+# Workers local data and generated assets
+/.wrangler/
+/.dev.vars
+/.dev.vars.*
+/dist/

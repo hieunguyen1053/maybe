@@ -5,12 +5,10 @@ export default class extends Controller {
   static targets = ["newSelect", "existingSelect"];
 
   update(event) {
-    if (event.target.value === "new") {
-      this.newSelectTarget.classList.remove("hidden");
-      this.existingSelectTarget.classList.add("hidden");
-    } else {
-      this.newSelectTarget.classList.add("hidden");
-      this.existingSelectTarget.classList.remove("hidden");
-    }
+    const createNew = event.target.value === "new";
+    this.newSelectTarget.classList.toggle("hidden", !createNew);
+    this.newSelectTarget.disabled = !createNew;
+    this.existingSelectTarget.classList.toggle("hidden", createNew);
+    this.existingSelectTarget.disabled = createNew;
   }
 }

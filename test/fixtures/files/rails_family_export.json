@@ -1,0 +1,514 @@
+{
+  "source": "77b54698",
+  "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+  "currency": "USD",
+  "csv": {
+    "accounts.csv": "id,name,type,subtype,balance,currency,created_at\n11dfb81d-1a81-52ef-a94f-2fffd93f8e25,Plaid Depository Account,Depository,checking,5000.0,USD,2026-12-02T19:20:48Z\n20e51c3e-939a-59cd-998f-b3650207b9d5,123 Maybe Court,Property,,550000.0,USD,2026-12-02T19:20:48Z\n31c59c3c-28bf-5aad-8fd6-6f8e79e846c7,Mortgage Loan,Loan,,500000.0,USD,2026-12-02T19:20:48Z\n49f71985-8465-574b-a018-7af0abc5345c,Collectable Account,OtherAsset,,550.0,USD,2026-12-02T19:20:48Z\n720db67d-edd7-5941-9160-d7f03e14fdac,Checking Account,Depository,,5000.0,USD,2026-12-02T19:20:48Z\n799e13c1-4593-5fa9-8a04-8968add3691d,IOU (personal debt to friend),OtherLiability,,200.0,USD,2026-12-02T19:20:48Z\naad48ae3-4b2b-5230-92ff-6d00f8b5daff,Robinhood Brokerage Account,Investment,,10000.0,USD,2026-12-02T19:20:48Z\nb599e848-533e-5b48-a342-2385ebc4e4e4,Honda Accord,Vehicle,,18000.0,USD,2026-12-02T19:20:48Z\nc3c1ddc8-35d1-5226-9b75-d5f9aa2aa089,Bitcoin,Crypto,,10000.0,USD,2026-12-02T19:20:48Z\nd39209a6-df5b-5a21-aab2-21641a771c60,Credit Card,CreditCard,,1000.0,USD,2026-12-02T19:20:48Z\n",
+    "transactions.csv": "date,account_name,amount,name,category,tags,notes,currency\n2026-11-29,Credit Card,-100.0,Payment received from checking account,,\"\",,USD\n2026-11-29,Checking Account,100.0,Payment to credit card account,,\"\",,USD\n2026-12-01,Checking Account,10.0,Starbucks,Food & Drink,\"Trips,Emergency fund\",,USD\n",
+    "trades.csv": "date,account_name,ticker,quantity,price,amount,currency\n2026-12-01,Robinhood Brokerage Account,AAPL,10.0,214.0,2140.0,USD\n",
+    "categories.csv": "name,color,parent_category,classification\nFood & Drink,#6172F3,,expense\nIncome,#fd7f6f,,expense\nRestaurants,#6172F3,Food & Drink,expense\n"
+  },
+  "records": [
+    {
+      "type": "Account",
+      "data": {
+        "id": "11dfb81d-1a81-52ef-a94f-2fffd93f8e25",
+        "subtype": "checking",
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "name": "Plaid Depository Account",
+        "created_at": "2026-12-02T19:20:48.667Z",
+        "updated_at": "2026-12-02T19:20:48.667Z",
+        "accountable_type": "Depository",
+        "accountable_id": "37f7eeff-831b-5c41-984a-254965f58c0f",
+        "balance": "5000.0",
+        "currency": "USD",
+        "classification": "asset",
+        "import_id": null,
+        "plaid_account_id": null,
+        "cash_balance": "0.0",
+        "locked_attributes": {},
+        "status": "active",
+        "accountable": {
+          "id": "37f7eeff-831b-5c41-984a-254965f58c0f",
+          "created_at": "2026-12-02T19:20:48.733Z",
+          "updated_at": "2026-12-02T19:20:48.733Z",
+          "locked_attributes": {}
+        }
+      }
+    },
+    {
+      "type": "Account",
+      "data": {
+        "id": "20e51c3e-939a-59cd-998f-b3650207b9d5",
+        "subtype": null,
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "name": "123 Maybe Court",
+        "created_at": "2026-12-02T19:20:48.667Z",
+        "updated_at": "2026-12-02T19:20:48.667Z",
+        "accountable_type": "Property",
+        "accountable_id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+        "balance": "550000.0",
+        "currency": "USD",
+        "classification": "asset",
+        "import_id": null,
+        "plaid_account_id": null,
+        "cash_balance": "0.0",
+        "locked_attributes": {},
+        "status": "active",
+        "accountable": {
+          "id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+          "created_at": "2026-12-02T19:20:48.807Z",
+          "updated_at": "2026-12-02T19:20:48.807Z",
+          "year_built": 2002,
+          "area_value": 1000,
+          "area_unit": "sqft",
+          "locked_attributes": {}
+        }
+      }
+    },
+    {
+      "type": "Account",
+      "data": {
+        "id": "31c59c3c-28bf-5aad-8fd6-6f8e79e846c7",
+        "subtype": null,
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "name": "Mortgage Loan",
+        "created_at": "2026-12-02T19:20:48.667Z",
+        "updated_at": "2026-12-02T19:20:48.667Z",
+        "accountable_type": "Loan",
+        "accountable_id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+        "balance": "500000.0",
+        "currency": "USD",
+        "classification": "liability",
+        "import_id": null,
+        "plaid_account_id": null,
+        "cash_balance": "0.0",
+        "locked_attributes": {},
+        "status": "active",
+        "accountable": {
+          "id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+          "created_at": "2026-12-02T19:20:48.782Z",
+          "updated_at": "2026-12-02T19:20:48.782Z",
+          "rate_type": "fixed",
+          "interest_rate": "3.5",
+          "term_months": 360,
+          "initial_balance": null,
+          "locked_attributes": {}
+        }
+      }
+    },
+    {
+      "type": "Account",
+      "data": {
+        "id": "49f71985-8465-574b-a018-7af0abc5345c",
+        "subtype": null,
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "name": "Collectable Account",
+        "created_at": "2026-12-02T19:20:48.667Z",
+        "updated_at": "2026-12-02T19:20:48.667Z",
+        "accountable_type": "OtherAsset",
+        "accountable_id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+        "balance": "550.0",
+        "currency": "USD",
+        "classification": "asset",
+        "import_id": null,
+        "plaid_account_id": null,
+        "cash_balance": "0.0",
+        "locked_attributes": {},
+        "status": "active",
+        "accountable": {
+          "id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+          "created_at": "2026-12-02T19:20:48.797Z",
+          "updated_at": "2026-12-02T19:20:48.797Z",
+          "locked_attributes": {}
+        }
+      }
+    },
+    {
+      "type": "Account",
+      "data": {
+        "id": "720db67d-edd7-5941-9160-d7f03e14fdac",
+        "subtype": null,
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "name": "Checking Account",
+        "created_at": "2026-12-02T19:20:48.667Z",
+        "updated_at": "2026-12-02T19:20:48.667Z",
+        "accountable_type": "Depository",
+        "accountable_id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+        "balance": "5000.0",
+        "currency": "USD",
+        "classification": "asset",
+        "import_id": null,
+        "plaid_account_id": null,
+        "cash_balance": "0.0",
+        "locked_attributes": {},
+        "status": "active",
+        "accountable": {
+          "id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+          "created_at": "2026-12-02T19:20:48.733Z",
+          "updated_at": "2026-12-02T19:20:48.733Z",
+          "locked_attributes": {}
+        }
+      }
+    },
+    {
+      "type": "Account",
+      "data": {
+        "id": "799e13c1-4593-5fa9-8a04-8968add3691d",
+        "subtype": null,
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "name": "IOU (personal debt to friend)",
+        "created_at": "2026-12-02T19:20:48.667Z",
+        "updated_at": "2026-12-02T19:20:48.667Z",
+        "accountable_type": "OtherLiability",
+        "accountable_id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+        "balance": "200.0",
+        "currency": "USD",
+        "classification": "liability",
+        "import_id": null,
+        "plaid_account_id": null,
+        "cash_balance": "0.0",
+        "locked_attributes": {},
+        "status": "active",
+        "accountable": {
+          "id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+          "created_at": "2026-12-02T19:20:48.799Z",
+          "updated_at": "2026-12-02T19:20:48.799Z",
+          "locked_attributes": {}
+        }
+      }
+    },
+    {
+      "type": "Account",
+      "data": {
+        "id": "aad48ae3-4b2b-5230-92ff-6d00f8b5daff",
+        "subtype": null,
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "name": "Robinhood Brokerage Account",
+        "created_at": "2026-12-02T19:20:48.667Z",
+        "updated_at": "2026-12-02T19:20:48.667Z",
+        "accountable_type": "Investment",
+        "accountable_id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+        "balance": "10000.0",
+        "currency": "USD",
+        "classification": "asset",
+        "import_id": null,
+        "plaid_account_id": null,
+        "cash_balance": "5000.0",
+        "locked_attributes": {},
+        "status": "active",
+        "accountable": {
+          "id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+          "created_at": "2026-12-02T19:20:48.778Z",
+          "updated_at": "2026-12-02T19:20:48.778Z",
+          "locked_attributes": {}
+        }
+      }
+    },
+    {
+      "type": "Account",
+      "data": {
+        "id": "b599e848-533e-5b48-a342-2385ebc4e4e4",
+        "subtype": null,
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "name": "Honda Accord",
+        "created_at": "2026-12-02T19:20:48.667Z",
+        "updated_at": "2026-12-02T19:20:48.667Z",
+        "accountable_type": "Vehicle",
+        "accountable_id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+        "balance": "18000.0",
+        "currency": "USD",
+        "classification": "asset",
+        "import_id": null,
+        "plaid_account_id": null,
+        "cash_balance": "0.0",
+        "locked_attributes": {},
+        "status": "active",
+        "accountable": {
+          "id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+          "created_at": "2026-12-02T19:20:48.844Z",
+          "updated_at": "2026-12-02T19:20:48.844Z",
+          "year": null,
+          "mileage_value": null,
+          "mileage_unit": null,
+          "make": null,
+          "model": null,
+          "locked_attributes": {}
+        }
+      }
+    },
+    {
+      "type": "Account",
+      "data": {
+        "id": "c3c1ddc8-35d1-5226-9b75-d5f9aa2aa089",
+        "subtype": null,
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "name": "Bitcoin",
+        "created_at": "2026-12-02T19:20:48.667Z",
+        "updated_at": "2026-12-02T19:20:48.667Z",
+        "accountable_type": "Crypto",
+        "accountable_id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+        "balance": "10000.0",
+        "currency": "USD",
+        "classification": "asset",
+        "import_id": null,
+        "plaid_account_id": null,
+        "cash_balance": "0.0",
+        "locked_attributes": {},
+        "status": "active",
+        "accountable": {
+          "id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+          "created_at": "2026-12-02T19:20:48.732Z",
+          "updated_at": "2026-12-02T19:20:48.732Z",
+          "locked_attributes": {}
+        }
+      }
+    },
+    {
+      "type": "Account",
+      "data": {
+        "id": "d39209a6-df5b-5a21-aab2-21641a771c60",
+        "subtype": null,
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "name": "Credit Card",
+        "created_at": "2026-12-02T19:20:48.667Z",
+        "updated_at": "2026-12-02T19:20:48.667Z",
+        "accountable_type": "CreditCard",
+        "accountable_id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+        "balance": "1000.0",
+        "currency": "USD",
+        "classification": "liability",
+        "import_id": null,
+        "plaid_account_id": null,
+        "cash_balance": "0.0",
+        "locked_attributes": {},
+        "status": "active",
+        "accountable": {
+          "id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+          "created_at": "2026-12-02T19:20:48.727Z",
+          "updated_at": "2026-12-02T19:20:48.727Z",
+          "available_credit": "5000.0",
+          "minimum_payment": "100.0",
+          "apr": "18.99",
+          "expiration_date": "2030-12-02",
+          "annual_fee": "95.0",
+          "locked_attributes": {}
+        }
+      }
+    },
+    {
+      "type": "Category",
+      "data": {
+        "id": "00af9db3-bbd2-5eb6-a7da-8054d96d1b9c",
+        "name": "Food & Drink",
+        "color": "#6172F3",
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "created_at": "2026-12-02T19:20:48.716Z",
+        "updated_at": "2026-12-02T19:20:48.716Z",
+        "parent_id": null,
+        "classification": "expense",
+        "lucide_icon": "shapes"
+      }
+    },
+    {
+      "type": "Category",
+      "data": {
+        "id": "6f2a57a1-2978-5c0c-b454-19cf8c13933c",
+        "name": "Income",
+        "color": "#fd7f6f",
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "created_at": "2026-12-02T19:20:48.716Z",
+        "updated_at": "2026-12-02T19:20:48.716Z",
+        "parent_id": null,
+        "classification": "expense",
+        "lucide_icon": "shapes"
+      }
+    },
+    {
+      "type": "Category",
+      "data": {
+        "id": "b9e1e220-a3e4-539f-81ee-03ef49f1b64b",
+        "name": "Restaurants",
+        "color": "#6172F3",
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "created_at": "2026-12-02T19:20:48.716Z",
+        "updated_at": "2026-12-02T19:20:48.716Z",
+        "parent_id": "00af9db3-bbd2-5eb6-a7da-8054d96d1b9c",
+        "classification": "expense",
+        "lucide_icon": "shapes"
+      }
+    },
+    {
+      "type": "Tag",
+      "data": {
+        "id": "37f7eeff-831b-5c41-984a-254965f58c0f",
+        "name": "Emergency fund",
+        "color": "#e99537",
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "created_at": "2026-12-02T19:20:48.832Z",
+        "updated_at": "2026-12-02T19:20:48.832Z"
+      }
+    },
+    {
+      "type": "Tag",
+      "data": {
+        "id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+        "name": "Trips",
+        "color": "#e99537",
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "created_at": "2026-12-02T19:20:48.832Z",
+        "updated_at": "2026-12-02T19:20:48.832Z"
+      }
+    },
+    {
+      "type": "Merchant",
+      "data": {
+        "id": "7994fbef-1110-5334-b430-6385a5315894",
+        "name": "Netflix",
+        "color": "#fd7f6f",
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "created_at": "2026-12-02T19:20:48.784Z",
+        "updated_at": "2026-12-02T19:20:48.784Z",
+        "logo_url": null,
+        "website_url": null,
+        "source": null,
+        "provider_merchant_id": null
+      }
+    },
+    {
+      "type": "Merchant",
+      "data": {
+        "id": "d84dff0d-943f-51f4-9f20-b8523c1287c7",
+        "name": "Amazon",
+        "color": "#fd7f6f",
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "created_at": "2026-12-02T19:20:48.784Z",
+        "updated_at": "2026-12-02T19:20:48.784Z",
+        "logo_url": null,
+        "website_url": null,
+        "source": null,
+        "provider_merchant_id": null
+      }
+    },
+    {
+      "type": "Transaction",
+      "data": {
+        "id": "156a6d2f-fed5-5696-b557-6c0fbc85d437",
+        "entry_id": "156a6d2f-fed5-5696-b557-6c0fbc85d437",
+        "account_id": "d39209a6-df5b-5a21-aab2-21641a771c60",
+        "date": "2026-11-29",
+        "amount": "-100.0",
+        "currency": "USD",
+        "name": "Payment received from checking account",
+        "notes": null,
+        "excluded": false,
+        "category_id": null,
+        "merchant_id": null,
+        "tag_ids": [],
+        "kind": "standard",
+        "created_at": "2026-12-02T19:20:48.837Z",
+        "updated_at": "2026-12-02T19:20:48.837Z"
+      }
+    },
+    {
+      "type": "Transaction",
+      "data": {
+        "id": "861ad33b-5174-50aa-b7a3-762bdbfafb70",
+        "entry_id": "861ad33b-5174-50aa-b7a3-762bdbfafb70",
+        "account_id": "720db67d-edd7-5941-9160-d7f03e14fdac",
+        "date": "2026-11-29",
+        "amount": "100.0",
+        "currency": "USD",
+        "name": "Payment to credit card account",
+        "notes": null,
+        "excluded": false,
+        "category_id": null,
+        "merchant_id": null,
+        "tag_ids": [],
+        "kind": "standard",
+        "created_at": "2026-12-02T19:20:48.837Z",
+        "updated_at": "2026-12-02T19:20:48.837Z"
+      }
+    },
+    {
+      "type": "Transaction",
+      "data": {
+        "id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+        "entry_id": "95bd23e2-d6b8-5ff8-8f8c-e4bdb366a28b",
+        "account_id": "720db67d-edd7-5941-9160-d7f03e14fdac",
+        "date": "2026-12-01",
+        "amount": "10.0",
+        "currency": "USD",
+        "name": "Starbucks",
+        "notes": null,
+        "excluded": false,
+        "category_id": "00af9db3-bbd2-5eb6-a7da-8054d96d1b9c",
+        "merchant_id": "d84dff0d-943f-51f4-9f20-b8523c1287c7",
+        "tag_ids": [
+          "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+          "37f7eeff-831b-5c41-984a-254965f58c0f"
+        ],
+        "kind": "standard",
+        "created_at": "2026-12-02T19:20:48.837Z",
+        "updated_at": "2026-12-02T19:20:48.837Z"
+      }
+    },
+    {
+      "type": "Trade",
+      "data": {
+        "id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+        "entry_id": "007b0bc5-f32e-5c86-9104-7bfadac84329",
+        "account_id": "aad48ae3-4b2b-5230-92ff-6d00f8b5daff",
+        "security_id": "e4e68529-1610-5832-9696-a542b881d336",
+        "ticker": "AAPL",
+        "date": "2026-12-01",
+        "qty": "10.0",
+        "price": "214.0",
+        "amount": "2140.0",
+        "currency": "USD",
+        "created_at": "2026-12-02T19:20:48.836Z",
+        "updated_at": "2026-12-02T19:20:48.836Z"
+      }
+    },
+    {
+      "type": "Valuation",
+      "data": {
+        "id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+        "entry_id": "1932a610-0e46-5df3-813e-93f969818a38",
+        "account_id": "720db67d-edd7-5941-9160-d7f03e14fdac",
+        "date": "2026-11-28",
+        "amount": "4995.0",
+        "currency": "USD",
+        "name": "Manual valuation",
+        "created_at": "2026-12-02T19:20:48.735Z",
+        "updated_at": "2026-12-02T19:20:48.735Z"
+      }
+    },
+    {
+      "type": "Budget",
+      "data": {
+        "id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+        "family_id": "0b631e3a-088a-52b3-a227-d61eba1c12fd",
+        "start_date": "2026-12-01",
+        "end_date": "2026-12-31",
+        "budgeted_spending": "5000.0",
+        "expected_income": "7000.0",
+        "currency": "USD",
+        "created_at": "2026-12-02T19:20:48.714Z",
+        "updated_at": "2026-12-02T19:20:48.714Z"
+      }
+    },
+    {
+      "type": "BudgetCategory",
+      "data": {
+        "id": "09090909-0909-4909-8909-090909090909",
+        "budget_id": "aa67c98c-d81f-5a9c-b0bc-26caa0051aea",
+        "category_id": "00af9db3-bbd2-5eb6-a7da-8054d96d1b9c",
+        "budgeted_spending": "12.3456",
+        "currency": "USD",
+        "created_at": "2026-12-02T19:20:50.305Z",
+        "updated_at": "2026-12-02T19:20:50.305Z"
+      }
+    }
+  ]
+}

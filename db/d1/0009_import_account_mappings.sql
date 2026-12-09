@@ -1,0 +1,2 @@
+ALTER TABLE entries ADD COLUMN tag_locked INTEGER NOT NULL DEFAULT 0 CHECK(tag_locked IN (0,1));
+ALTER TABLE entries ADD COLUMN name_locked INTEGER NOT NULL DEFAULT 0 CHECK(name_locked IN (0,1));

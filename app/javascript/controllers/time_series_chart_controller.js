@@ -374,7 +374,7 @@ export default class extends Controller {
 
   _tooltipTemplate(datum) {
     return `
-      <div style="margin-bottom: 4px; color: var(--color-gray-500);">
+      <div class="worker-chart-muted" style="margin-bottom: 4px; color: var(--color-gray-500);">
         ${datum.date_formatted}
       </div>
       <div class="flex items-center gap-4">

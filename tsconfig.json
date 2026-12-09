@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "lib": ["ES2023"],
+    "types": ["@cloudflare/workers-types", "node"],
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "jsxImportSource": "hono/jsx",
+    "allowJs": true,
+    "checkJs": false
+  },
+  "include": ["app/**/*.ts", "app/**/*.tsx", "config/**/*.ts", "config/**/*.tsx", "lib/money.ts", "test/workers", "vite.config.ts", "vitest.config.ts"],
+  "exclude": ["app/javascript"]
+}

@@ -1,3 +1,4 @@
+import { bootstrapCategories } from '../models/category'
 import { Hono } from 'hono'
 import { first, InputError, rows, sql, touchLedger } from '../models/application_record'
 import { backPath, form, redirectWithFlash, render, storeFlash, type AppContext } from './application_controller'
@@ -107,19 +108,7 @@ function CategoryIndexRow({ category, path, subcategory = false, hasSubcategorie
 }
 
 categoryRoutes.post('/categories/bootstrap',async(c)=>{
-  const defaults=[
-    ['Income','#e99537','circle-dollar-sign','income'],['Loan Payments','#6471eb','credit-card','expense'],['Fees','#6471eb','credit-card','expense'],
-    ['Entertainment','#df4e92','drama','expense'],['Food & Drink','#eb5429','utensils','expense'],['Shopping','#e99537','shopping-cart','expense'],
-    ['Home Improvement','#6471eb','house','expense'],['Healthcare','#4da568','pill','expense'],['Personal Care','#4da568','pill','expense'],
-    ['Services','#4da568','briefcase','expense'],['Gifts & Donations','#61c9ea','hand-helping','expense'],['Transportation','#df4e92','bus','expense'],
-    ['Travel','#df4e92','plane','expense'],['Rent & Utilities','#db5a54','lightbulb','expense'],
-  ] as const
-  const now=new Date().toISOString()
-  await c.env.DB.batch([...defaults.map(([name,color,icon,classification])=>sql(c.env.DB,
-    `INSERT INTO categories(id,name,classification,color,icon,created_at,updated_at,family_id)
-      SELECT ?,?,?,?,?,?,?,f.family_id FROM family_preferences f WHERE f.id=1
-      AND NOT EXISTS(SELECT 1 FROM categories WHERE family_id=f.family_id AND name=?) ON CONFLICT DO NOTHING`,
-    crypto.randomUUID(),name,classification,color,icon,now,now,name)),touchLedger(c.env.DB)])
+  await bootstrapCategories(c.env.DB)
   return redirectWithFlash(c,backPath(c,'/categories'),'Default categories created successfully')
 })
 
@@ -313,10 +302,7 @@ for (const resource of [{path:'/categories',table:'categories' as const}]) {
     const familyId="family_id=(SELECT family_id FROM family_preferences WHERE id=1)"
     if(!await first(c.env.DB,`SELECT id FROM ${resource.table} WHERE id=? AND ${familyId}`,id)) return c.notFound()
     if(replacement && !await first(c.env.DB,`SELECT id FROM ${resource.table} WHERE id=? AND ${familyId}`,replacement)) throw new InputError('Replacement item not found.',404)
-    await c.env.DB.batch([
-      sql(c.env.DB,'UPDATE entries SET category_id=? WHERE category_id=? AND account_id IN (SELECT id FROM accounts WHERE family_id=(SELECT family_id FROM family_preferences WHERE id=1))',replacement,id),
-      sql(c.env.DB,`DELETE FROM categories WHERE id=? AND ${familyId}`,id),touchLedger(c.env.DB),
-    ])
+    await deleteLabel(c.env.DB,'categories',id,replacement)
     return redirectWithFlash(c,backPath(c,'/transactions'),'Transaction category deleted successfully')
   })
 

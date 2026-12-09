@@ -2,12 +2,12 @@ import { Hono } from 'hono'
 import type { Environment } from '../../config/worker_types'
 import { familyCurrency, first, InputError, rows, sql } from '../models/application_record'
 import { backPath, form, noticePath, redirect, render, type AppContext } from './application_controller'
-import { actionsFor, familyRules, findRule, groupsFor, matchesRule, ruleDraft, ruleTransactions, saveRule, type Rule, type RuleAction } from '../models/rule'
-import { assignedMerchants, choices, type Entry } from '../models/ledger'
+import { actionsFor, familyRules, findRule, groupsFor, previewRule, ruleDraft, saveRule, type Rule, type RuleAction } from '../models/rule'
+import { assignedMerchants, choices } from '../models/ledger'
 import { Empty, Heading, Panel, resourceDeletionConfirm } from '../views/layouts/application'
 import { actionLabels, RuleEditor, type RuleChoices } from '../views/rules/_form'
 import { actionTypes } from '../models/rule/editor_params'
-import { runRule } from '../jobs/application_job'
+import { activateRule } from '../jobs/application_job'
 import { Buttonish, Dialog, Icon } from '../components/DS/buttonish'
 import { Toggle } from '../components/DS/toggle'
 import { Menu } from '../components/DS/menu'
@@ -197,16 +197,7 @@ ruleRoutes.get('/rules/:id/confirm',async(c)=>{
   const db = c.env.DB
   const rule = await findRule(db,c.req.param('id'))
   if (!rule) return c.notFound()
-  let count = 0
-  let cursor = ''
-  for (;;) {
-    const entries = await rows<Pick<Entry,'id'|'name'|'amount'|'date'|'merchant_id'>>(db,
-      'SELECT e.id,e.name,e.amount,e.date,e.merchant_id FROM ledger e JOIN visible_accounts a ON a.id=e.account_id WHERE '+
-      ruleTransactions+' AND (? IS NULL OR e.date>=?) AND e.id>? ORDER BY e.id LIMIT 250',rule.effective_date,rule.effective_date,cursor)
-    count += entries.filter((entry)=>matchesRule(entry,rule)).length
-    if (entries.length<250) break
-    cursor = entries.at(-1)!.id
-  }
+  const {count} = await previewRule(db,rule)
   const title = rule.name?'Confirm changes to "'+rule.name+'"':'Confirm changes'
   return render(c,title,<Dialog title={title} reloadOnClose={c.req.header('Turbo-Frame')==='modal'}>
     <p class="text-secondary text-sm mb-4">You are about to apply this rule to <span class="text-primary font-medium">{count} transactions</span>{' '}
@@ -219,10 +210,8 @@ ruleRoutes.get('/rules/:id/confirm',async(c)=>{
 
 ruleRoutes.post('/rules/:id/apply',async(c)=>{
   const id = c.req.param('id')
-  const result = await sql(c.env.DB,'UPDATE rules SET active=1,updated_at=? WHERE id=? AND '+familyRules,
-    new Date().toISOString(),id).run()
-  if (!result.meta.changes) return c.notFound()
-  await runRule(c.env,id)
+  if (!await findRule(c.env.DB,id)) return c.notFound()
+  await activateRule(c.env,id)
   return redirect(c,backPath(c,'/rules'),'Transaction rule activated')
 })
 

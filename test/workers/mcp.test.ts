@@ -12,6 +12,7 @@ import type { Bindings } from '../../config/worker_types'
 const env = workerEnv as unknown as Bindings & { TEST_MIGRATIONS: Parameters<typeof applyD1Migrations>[1] }
 const host = 'http://ifinance.test'
 const apiKey = 'mcp-test-api-key'
+const writeKey = 'mcp-test-write-key'
 const worker = (workerExports as unknown as { default: Fetcher }).default
 let accountId: string
 
@@ -20,6 +21,8 @@ beforeAll(async () => {
   const password = await env.COMPUTE.getByName('passwords').hash('mcp-test-password')
   await sql(env.DB, "INSERT INTO users(id,email,name,password_hash,role,onboarded_at) VALUES ('mcp-owner','mcp-owner@test.local','MCP Owner',?,'owner',?)", password, new Date().toISOString()).run()
   await sql(env.DB, 'INSERT INTO api_keys(digest,id,user_id,name,scope) VALUES (?,?,?,?,?)', await digest(apiKey), 'mcp-test-key', 'mcp-owner', 'MCP test key', 'read').run()
+  await sql(env.DB, "INSERT INTO users(id,email,name,password_hash,role,onboarded_at) VALUES ('mcp-writer','mcp-writer@test.local','MCP Writer',?,'member',?)", password, new Date().toISOString()).run()
+  await sql(env.DB, 'INSERT INTO api_keys(digest,id,user_id,name,scope) VALUES (?,?,?,?,?)', await digest(writeKey), 'mcp-writer-key', 'mcp-writer', 'MCP writer key', 'read_write').run()
   await env.DB.batch([
     sql(env.DB, "INSERT INTO categories(id,name,classification) VALUES ('mcp-food','Food','expense')"),
     sql(env.DB, "INSERT INTO categories(id,name,classification,parent_id) VALUES ('mcp-coffee','Coffee','expense','mcp-food')"),
@@ -55,11 +58,15 @@ describe('iFinance MCP server', () => {
     const client = await mcpClient({ 'X-API-Key': apiKey })
     try {
       const listed = await client.listTools()
-      expect(listed.tools.map((tool) => tool.name)).toEqual([
-        'get_transactions', 'get_accounts', 'get_balance_sheet', 'get_income_statement',
-      ])
+      expect(listed.tools.every((tool)=>tool.annotations?.readOnlyHint)).toBe(true)
+      expect(listed.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([
+        'list_transactions', 'get_accounts', 'get_balance_sheet', 'get_income_statement',
+      ]))
+      expect(listed.tools.map(({name})=>name)).not.toContain('get_transactions')
+      const blocked=await client.callTool({name:'delete_transaction',arguments:{transaction_id:'missing'}}).catch(()=>({isError:true}))
+      expect(blocked.isError).toBe(true)
 
-      const transactions = await client.callTool({ name: 'get_transactions', arguments: { search: 'Coffee', page: 1, order: 'desc' } })
+      const transactions = await client.callTool({ name: 'list_transactions', arguments: { search: 'Coffee', page: 1, order: 'desc' } })
       expect(transactions.isError).not.toBe(true)
       expect(transactions.structuredContent).toMatchObject({
         transactions: [{ date: today(), currency: 'VND', formatted_amount: '50.000 ₫', classification: 'expense',
@@ -190,7 +197,7 @@ describe('iFinance MCP server', () => {
           median_monthly_expenses:'40.500 ₫',avg_monthly_expenses:'40.500 ₫'},
       })
       expect(JSON.stringify(statement.structuredContent)).not.toContain('Private category fixture')
-      const entries = await client.callTool({name:'get_transactions',arguments:{start_date:day,end_date:day}})
+      const entries = await client.callTool({name:'list_transactions',arguments:{start_date:day,end_date:day}})
       expect(entries.structuredContent).toMatchObject({
         total_results:3,transactions:expect.arrayContaining([expect.objectContaining({amount:'1000',category:null,merchant:null,tags:[]})]),
       })
@@ -215,10 +222,10 @@ describe('iFinance MCP server', () => {
     const client = await mcpClient({ 'X-API-Key': apiKey })
     try {
       const firstPage = await client.callTool({
-        name: 'get_transactions', arguments: { search: 'Pagination row', page: 1, order: 'asc' },
+        name: 'list_transactions', arguments: { search: 'Pagination row', page: 1, order: 'asc' },
       })
       const lastPage = await client.callTool({
-        name: 'get_transactions', arguments: { search: 'Pagination row', page: 2, order: 'asc' },
+        name: 'list_transactions', arguments: { search: 'Pagination row', page: 2, order: 'asc' },
       })
       expect(firstPage.structuredContent).toMatchObject({ total_results: 51, page: 1, page_size: 50, total_pages: 2 })
       expect((firstPage.structuredContent as { transactions: { amount: string }[] }).transactions).toHaveLength(50)
@@ -228,7 +235,7 @@ describe('iFinance MCP server', () => {
       expect((lastPage.structuredContent as { transactions: { amount: string }[] }).transactions[0].amount).toBe('51')
 
       const greaterThan = await client.callTool({
-        name: 'get_transactions',
+        name: 'list_transactions',
         arguments: { search: 'Pagination row', amount: '50', amount_operator: 'greater', order: 'asc' },
       })
       expect(greaterThan.structuredContent).toMatchObject({ total_results: 1, transactions: [{ amount: '51' }] })
@@ -300,4 +307,111 @@ describe('iFinance MCP server', () => {
       await client.close()
     }
   })
+})
+
+test('handles transaction writes, retry, account moves and batch validation over MCP',async()=>{
+  const client=await mcpClient({'Authorization':`Bearer ${writeKey}`})
+  try {
+    const listed=await client.listTools()
+    expect(listed.tools.find(({name})=>name==='delete_transaction')?.annotations?.destructiveHint).toBe(true)
+    expect(listed.tools.some(({name})=>['sync_accounts','reconcile_account_balance','prepare_delete_transaction'].includes(name))).toBe(false)
+    async function call(name:string,args:Record<string,unknown>) {
+      const result=await client.callTool({name,arguments:args})
+      expect(result.isError,JSON.stringify(result.content)).not.toBe(true)
+      return result.structuredContent as {id:string}
+    }
+    const source=await call('create_account',{name:'MCP Source',type:'depository',request_id:'source'})
+    const target=await call('create_account',{name:'MCP Destination',type:'depository',request_id:'target'})
+    const input={account_id:source.id,name:'MCP Cashback',date:today(),amount:'1000',classification:'income',request_id:'cashback'}
+    const [created,retry]=await Promise.all([call('create_transaction',input),call('create_transaction',input)])
+    expect(created.id).toEqual(retry.id)
+    const conflicting=await client.callTool({name:'create_transaction',arguments:{...input,amount:'99'}})
+    expect(conflicting.isError).toBe(true)
+    const changed=await call('update_transaction',{transaction_id:created.id,account_id:target.id,amount:'2000',category_id:'mcp-salary'})
+    expect(changed).toMatchObject({transaction_ids:[created.id]})
+    const record=await call('get_transaction',{transaction_id:created.id})
+    expect(record).toMatchObject({classification:'income',amount:'2000',account:{id:target.id}})
+    expect(await call('get_account',{account_id:source.id})).toMatchObject({balance:'0'})
+    expect(await call('get_account',{account_id:target.id})).toMatchObject({balance:'2000'})
+    const invalid=await client.callTool({name:'update_transaction',arguments:{transaction_ids:[created.id,'unknown'],notes:'Must not be saved'}})
+    expect(invalid.isError).toBe(true)
+    expect(await call('get_transaction',{transaction_id:created.id})).toMatchObject({notes:null})
+    await call('update_transaction',{transaction_ids:[created.id],notes:'Batch note',tag_ids:['mcp-tag-food']})
+    await call('delete_transaction',{transaction_id:created.id})
+    expect(await call('get_account',{account_id:target.id})).toMatchObject({balance:'0'})
+    await call('update_account',{account_id:target.id,active:false})
+    expect(await call('get_account',{account_id:target.id})).toMatchObject({active:false})
+  } finally {
+    await client.close()
+  }
+},30_000)
+
+test('exposes financial resource workflows through MCP',async()=>{
+  const client=await mcpClient({'X-API-Key':writeKey})
+  try {
+    async function call(name:string,args:Record<string,unknown>={}) {
+      const result=await client.callTool({name,arguments:args})
+      expect(result.isError,JSON.stringify(result.content)).not.toBe(true)
+      return result.structuredContent as {id:string;operation_id:string}
+    }
+    const source=await call('create_account',{name:'MCP Transfer Source',type:'depository',request_id:'transfer-source',opening_balance:'2000'})
+    const target=await call('create_account',{name:'MCP Investment',type:'investment',request_id:'investment'})
+    const transfer=await call('create_transfer',{request_id:'investment-transfer',transfer:{method:'new',from_account_id:source.id,
+      to_account_id:target.id,date:today(),amount:'900'}})
+    expect(await call('list_transfers')).toMatchObject({items:expect.arrayContaining([expect.objectContaining({id:transfer.id})])})
+    expect(await call('get_transfer',{transfer_id:transfer.id})).toMatchObject({status:'confirmed',outflow:{account_id:source.id},inflow:{account_id:target.id}})
+    await call('update_transfer',{transfer_id:transfer.id,notes:'Contribution'})
+    await call('delete_transfer',{transfer_id:transfer.id})
+    const category=await call('create_category',{name:'MCP Research',classification:'expense',request_id:'research-category'})
+    const month=today().slice(0,7)
+    await call('update_budget',{month,categories:[{category_id:category.id,amount:'600'}]})
+    expect(await call('get_budget',{month})).toMatchObject({categories:expect.arrayContaining([expect.objectContaining({id:category.id,amount:'600'})])})
+    const rule=await call('create_rule',{name:'Research rule',request_id:'research-rule',
+      conditions:[{operator:'and',conditions:[{field:'name',operator:'contains',value:'Coffee'}]}],
+      actions:[{kind:'category',value:category.id}]})
+    expect(await call('preview_rule',{rule_id:rule.id})).toMatchObject({count:expect.any(Number)})
+    const applied=await call('apply_rule',{rule_id:rule.id,request_id:'research-apply'})
+    expect(await call('get_operation_status',{operation_id:applied.operation_id})).toMatchObject({operation:{kind:'rule'}})
+    const security=await call('create_security',{name:'MCP Security',ticker:'MCP',currency:'VND',request_id:'mcp-security'})
+    await call('update_security_price',{security_id:security.id,date:today(),currency:'VND',price:'250'})
+    await call('update_exchange_rate',{from_currency:'EUR',to_currency:'VND',date:today(),rate:'30000'})
+    expect(await call('get_exchange_rate',{from_currency:'EUR',to_currency:'VND',date:today()})).toMatchObject({quote:{rate:'30000'}})
+    const trade=await call('create_trade',{account_id:target.id,date:today(),side:'buy',quantity:'2',price:'250',
+      security_id:security.id,request_id:'mcp-trade'})
+    expect(await call('get_trade',{trade_id:trade.id})).toMatchObject({quantity:'2',amount:'500'})
+    await call('update_trade',{trade_id:trade.id,quantity:'3'})
+    expect(await call('get_trade',{trade_id:trade.id})).toMatchObject({quantity:'3',amount:'750'})
+    expect(await call('list_holdings',{account_id:target.id})).toMatchObject({items:[expect.objectContaining({id:security.id,quantity:'3'})]})
+    const valuation=await call('create_valuation',{account_id:source.id,date:today(),amount:'1300',request_id:'mcp-valuation'})
+    await call('update_valuation',{valuation_id:valuation.id,amount:'1400'})
+    expect(await call('get_valuation',{valuation_id:valuation.id})).toMatchObject({amount:'1400'})
+    await call('delete_valuation',{valuation_id:valuation.id})
+    await call('delete_trade',{trade_id:trade.id})
+  } finally {
+    await client.close()
+  }
+},30_000)
+
+test('rejects revoked write keys and direct edits using IDs from another household',async()=>{
+  const client=await mcpClient({'X-API-Key':writeKey})
+  try {
+    const foreign=await saveAccount(env.DB,{name:'Other household account',type:'depository',currency:'VND'})
+    const foreignEntry=await saveTransaction(env.DB,{name:'Other household transaction',account_id:foreign,date:today(),amount:'50'})
+    const entry=await first<{transaction_id:string}>(env.DB,'SELECT transaction_id FROM entries WHERE id=?',foreignEntry)
+    await sql(env.DB,"UPDATE accounts SET family_id='outside-household' WHERE id=?",foreign).run()
+    const update=await client.callTool({name:'update_transaction',arguments:{transaction_id:entry!.transaction_id,notes:'Denied'}})
+    expect(update.isError).toBe(true)
+    const deletion=await client.callTool({name:'delete_transaction',arguments:{transaction_id:entry!.transaction_id}})
+    expect(deletion.isError).toBe(true)
+    expect(await first(env.DB,'SELECT notes FROM entries WHERE id=?',foreignEntry)).toMatchObject({notes:null})
+    await sql(env.DB,"UPDATE api_keys SET revoked_at=datetime('now') WHERE id='mcp-writer-key'").run()
+    try {
+      const response=await worker.fetch(new Request(`${host}/mcp`,{headers:{'X-API-Key':writeKey}}))
+      expect(response.status).toBe(401)
+    } finally {
+      await sql(env.DB,"UPDATE api_keys SET revoked_at=NULL WHERE id='mcp-writer-key'").run()
+    }
+  } finally {
+    await client.close()
+  }
 })

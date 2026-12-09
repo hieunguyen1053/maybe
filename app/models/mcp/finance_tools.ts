@@ -16,6 +16,7 @@ const timeSeriesSchema = z.object({
 })
 const transactionOutputSchema = z.object({
   transactions: z.array(z.object({
+    id: z.string(), name: z.string(), account_id: z.string(),
     date: z.string(), amount: z.string(), currency: z.string(), formatted_amount: z.string(),
     classification: z.enum(['income', 'expense']), account: z.string(), category: z.string().nullable(),
     merchant: z.string().nullable(), tags: z.array(z.string()), is_transfer: z.boolean(),
@@ -26,7 +27,7 @@ const transactionOutputSchema = z.object({
 const accountsOutputSchema = z.object({
   as_of_date: z.string(),
   accounts: z.array(z.object({
-    name: z.string(), balance: z.string(), currency: z.string(), balance_formatted: z.string(),
+    id: z.string(), name: z.string(), balance: z.string(), currency: z.string(), balance_formatted: z.string(),
     classification: z.enum(['asset', 'liability']), type: z.string(), start_date: z.string(),
     status: z.enum(['active','draft','disabled','pending_deletion']), historical_balances: timeSeriesSchema,
   })),
@@ -57,10 +58,12 @@ function structured<T extends ToolResult>(value: T) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(value) }], structuredContent: value }
 }
 
-async function toolCall<T extends ToolResult>(name: string, action: () => Promise<T>) {
+export async function toolCall<T extends ToolResult>(name: string, action: () => Promise<T>) {
   try {
     return structured(await action())
   } catch (error) {
+    if (error instanceof Error && error.message.includes('malformed JSON'))
+      error=new InputError('The selected records changed. Refresh them and try again.',409)
     if (!(error instanceof InputError)) console.error('MCP tool failed', { tool: name, error: error instanceof Error ? error.name : 'UnknownError' })
     return {
       isError: true,
@@ -77,7 +80,7 @@ export function registerFinanceTools(server:McpServer,db:D1Database,compute:Dura
       throw new InputError('This household is no longer available.',404)
     return value
   })
-  server.registerTool('get_transactions', {
+  server.registerTool('list_transactions', {
     title: 'Search transactions',
     description: 'Search household transactions and transfers with optional date, account, category, merchant, tag, amount, and text filters. Results are ordered by date and paginated 50 at a time.',
     inputSchema: z.object({
@@ -94,7 +97,7 @@ export function registerFinanceTools(server:McpServer,db:D1Database,compute:Dura
     }),
     outputSchema: transactionOutputSchema,
     annotations: toolAnnotations,
-  }, async (args) => householdCall('get_transactions', async () => {
+  }, async (args) => householdCall('list_transactions', async () => {
     const startDate = args.start_date === undefined ? undefined : date(args.start_date)
     const endDate = args.end_date === undefined ? undefined : date(args.end_date)
     if (startDate && endDate && startDate > endDate) throw new InputError('Start date must be on or before end date.')
@@ -116,6 +119,7 @@ export function registerFinanceTools(server:McpServer,db:D1Database,compute:Dura
         const amountValue = new Money(entry.amount).abs()
         const tags = JSON.parse(entry.tags_json) as { name: string }[]
         return {
+          id: entry.transaction_id ?? entry.id, name: entry.name, account_id: entry.account_id,
           date: entry.date, amount: amountValue.toFixed(), currency: entry.currency,
           formatted_amount: formatMoney(amountValue, entry.currency,{locale}),
           classification: new Money(entry.amount).isNegative() ? 'income' as const : 'expense' as const,
@@ -141,7 +145,7 @@ export function registerFinanceTools(server:McpServer,db:D1Database,compute:Dura
       accounts: accounts.map((account) => {
         const history = histories[account.id]
         return {
-          name: account.name, balance: account.balance, currency: account.currency,
+          id: account.id, name: account.name, balance: account.balance, currency: account.currency,
           balance_formatted: formatMoney(account.balance, account.currency,{locale}), classification: account.classification,
           type:accountableTypeNames[account.type],start_date:history.startDate,status:account.status,
           historical_balances: {

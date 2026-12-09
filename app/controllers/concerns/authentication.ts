@@ -10,6 +10,7 @@ type UserRow = User & { password_hash: string; otp_last_counter: number | null }
 const cookieName = 'ifinance_session'
 const hour = 3600
 const month = 30 * 24 * hour
+const maxCookieAge = 400 * 24 * hour
 const permanentSessionLifetime = Math.floor(20 * 365.2425 * 24 * hour)
 const now = () => Math.floor(Date.now() / 1000)
 const emailPattern = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/
@@ -303,7 +304,7 @@ export async function createSession(c: Ctx, user: UserRow) {
   const stored = await sql(c.env.DB, 'INSERT INTO sessions(id,digest,user_id,expires_at) SELECT ?,?,id,? FROM users WHERE id=? AND password_hash=? AND active=1',
     id, await digest(token), expiresAt, user.id, user.password_hash).run()
   if (stored.meta.changes !== 1) throw new InputError('Your session changed. Try again.', 401)
-  setCookie(c, cookieName, token, { path: '/', httpOnly: true, secure: secureCookie(c), sameSite: 'Lax', maxAge: permanentSessionLifetime })
+  setCookie(c, cookieName, token, { path: '/', httpOnly: true, secure: secureCookie(c), sameSite: 'Lax', maxAge: Math.min(maxCookieAge,permanentSessionLifetime) })
 }
 
 export async function signOut(c: Ctx) {

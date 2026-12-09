@@ -40,11 +40,11 @@ curl 'http://127.0.0.1:8788/cdn-cgi/local/scheduled'
 
 Hai hành động quy tắc dùng OpenAI là tự phân loại giao dịch và nhận diện người bán. Chúng xuất hiện khi Worker có binding `OPENAI_API_KEY` từ Cloudflare Secrets Store. Biến `OPENAI_MODEL` mặc định là `gpt-6-luna`. Các chức năng tài chính chính chạy ở local trước khi gắn binding. Kiểm thử OpenAI dùng phản hồi giả lập.
 
-Cấu hình Wrangler hiện tại dùng ID D1 mẫu cho local. Tài nguyên và địa chỉ Cloudflare sẽ được cấu hình khi triển khai.
+Bản local dùng ID D1 mẫu. Cách tạo tài nguyên Cloudflare, chuyển dữ liệu mirror và triển khai domain có trong [hướng dẫn production](docs/production-deployment.md).
 
 ## MCP
 
-Worker cung cấp MCP server chỉ đọc tại `/mcp` qua Streamable HTTP. Tạo API key quyền **Read only** tại **Settings → Security and API**, rồi cấu hình MCP client dùng URL `https://<địa-chỉ-iFinance>/mcp` và một trong hai header:
+Worker cung cấp MCP server tại `/mcp` qua Streamable HTTP. Tạo API key tại **Settings → Security and API**. Chọn **Read only** để tra cứu hoặc **Read and write** để thay đổi dữ liệu trong household. Cấu hình MCP client dùng URL `https://<địa-chỉ-iFinance>/mcp` và một trong hai header:
 
 ```text
 Authorization: Bearer <API key>
@@ -56,7 +56,33 @@ hoặc:
 X-API-Key: <API key>
 ```
 
-MCP server cung cấp `get_transactions`, `get_accounts`, `get_balance_sheet` và `get_income_statement`. Các tool chỉ đọc dữ liệu household. Với bản local mirror, endpoint là `http://127.0.0.1:8788/mcp`.
+Với bản local mirror, endpoint là `http://127.0.0.1:8788/mcp`. Client đã dùng `get_transactions` cần chuyển sang `list_transactions`. Kết quả tìm kiếm giao dịch và danh sách tài khoản cung cấp ID để gọi tool chi tiết hoặc cập nhật.
+
+| Nhóm | Tool chính |
+| --- | --- |
+| Giao dịch | `list_transactions`, `get_transaction`, `create_transaction`, `update_transaction`, `delete_transaction` |
+| Tài khoản | `get_accounts`, `get_account`, `create_account`, `update_account`, `delete_account` |
+| Chuyển khoản | `list_transfers`, `get_transfer`, `create_transfer`, `update_transfer`, `delete_transfer` |
+| Ngân sách và báo cáo | `list_budgets`, `get_budget`, `update_budget`, `get_balance_sheet`, `get_income_statement` |
+| Phân loại | `list_categories`, `list_tags`, `list_merchants` và các tool tạo, sửa, xóa tương ứng |
+| Đầu tư | `list_holdings`, các tool giao dịch đầu tư và định giá, tra cứu và cập nhật chứng khoán, giá và tỷ giá |
+| Quy tắc | `list_rules`, `get_rule`, `create_rule`, `update_rule`, `delete_rule`, `preview_rule`, `apply_rule` |
+
+Ví dụ để chuyển một giao dịch sang tài khoản khác và đổi danh mục trong một lần gọi `update_transaction`:
+
+```json
+{
+  "transaction_id": "<ID từ list_transactions>",
+  "account_id": "<ID từ get_accounts>",
+  "category_id": "<ID từ list_categories>"
+}
+```
+
+Để áp dụng cùng một thay đổi cho nhiều giao dịch, truyền `transaction_ids` cùng ngày, ghi chú, danh mục, merchant hoặc tag cần sửa. `delete_transaction` nhận `transaction_id` hoặc `transaction_ids` và đánh dấu `destructiveHint: true`. MCP host có thể hiện bước duyệt theo cấu hình của nó.
+
+Khi tool yêu cầu `request_id`, hãy dùng cùng giá trị khi thử lại cùng một yêu cầu. Các thay đổi sổ tự cập nhật dữ liệu báo cáo, còn tool có `operation_id` có thể được theo dõi bằng `get_operation_status`.
+
+Áp dụng migration D1 trước khi chạy bản Worker mới. Với local mirror, chạy `npm run db:migrate:mirror`.
 
 API key được mã hóa trong D1 để có thể xem lại trên trang **Settings → API key**. Local mirror dùng `API_KEY_ENCRYPTION_KEY` trong `.dev.vars`; khi triển khai, bind cùng một khóa ổn định từ Cloudflare Secrets Store. Nếu binding này chưa có, key vẫn hoạt động nhưng chỉ hiện một lần sau khi tạo.
 

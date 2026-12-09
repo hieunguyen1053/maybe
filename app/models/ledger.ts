@@ -23,6 +23,8 @@ export const accountTypes = {
 } as const
 type AccountType = keyof typeof accountTypes
 type Input = Record<string, unknown>
+export type ReceiptLookup = {query:string;values:string[]}
+export type CreationReceipt = (id: string | ReceiptLookup, guard?:ReceiptLookup) => D1PreparedStatement
 export type Account = {
   id: string; accountable_id:string; name: string; type: AccountType; classification: 'asset' | 'liability'; currency: string
   opening_date: string; opening_balance: string; notes: string; active: number
@@ -149,7 +151,7 @@ export function openingAnchorStatement(db:D1Database,id:string,data:ReturnType<t
     data.currency,importId,crypto.randomUUID(),Number(replacing),id)
 }
 
-export async function saveAccount(db: D1Database, input: Input, id?: string, options:{createOpeningAnchor?:boolean;lockAttributes?:boolean}={}) {
+export async function saveAccount(db: D1Database, input: Input, id?: string, options:{createOpeningAnchor?:boolean;lockAttributes?:boolean;queue?:JobQueue;receipt?:CreationReceipt;details?:Record<string,unknown>}={}) {
   const current = id ? await getAccount(db, id) : undefined
   const timeZone=await familyTimeZone(db)
   const data = accountInput(input,current,timeZone)
@@ -183,7 +185,10 @@ export async function saveAccount(db: D1Database, input: Input, id?: string, opt
     if(typeof input.subtype==='string'&&input.subtype) lockFields.push('subtype')
     if(lockFields.length) statements.push(accountLockStatement(db,id,lockFields,current?.locked_attributes??'{}'))
   }
-  await db.batch([...statements, touchLedger(db)])
+  if (input.subtype !== undefined || options.details) statements.push(sql(db,
+    `UPDATE accounts SET subtype=CASE WHEN ? THEN ? ELSE subtype END, details=json_patch(details,?)
+      WHERE id=?`, Number(input.subtype!==undefined), optional(input.subtype,'Subtype'), JSON.stringify(options.details??{}),id))
+  await commitAccountWrites(db,[...statements,touchLedger(db),...(options.receipt?[options.receipt(id)]:[])],[id],options.queue)
   return id
 }
 
@@ -334,13 +339,35 @@ export async function changeTransactionAccount(db: D1Database, entry: Transactio
   return destination
 }
 
-export async function saveTransaction(db:D1Database,body:Input,id?:string,
-  {allowTransfer=false,familyId,preserveText=false,queue}:{allowTransfer?:boolean;familyId?:string;preserveText?:boolean;queue?:JobQueue}={}) {
+type TransactionWriteOptions = {allowTransfer?:boolean;familyId?:string;preserveText?:boolean;queue?:JobQueue;receipt?:CreationReceipt;allowAccountChange?:boolean;ordinaryOnly?:boolean}
+
+export async function saveTransaction(db:D1Database,body:Input,id?:string,options:TransactionWriteOptions={}) {
+  const prepared = await prepareTransactionWrite(db,body,id,options)
+  await commitAccountWrites(db,[...prepared.statements,touchLedger(db),...(options.receipt?[options.receipt(prepared.id)]:[])],
+    prepared.accountIds,options.queue)
+  return prepared.id
+}
+
+export async function prepareTransactionWrite(db:D1Database,body:Input,id?:string,
+  {allowTransfer=false,familyId,preserveText=false,queue,allowAccountChange=false,ordinaryOnly=false}:TransactionWriteOptions={}) {
   const previous = id ? await getEntry(db, id) : undefined
+  if (ordinaryOnly && previous?.transfer_id) throw new InputError('Use the transfer tools to change this transaction.',409)
   if (previous && previous.kind !== 'transaction' && !(allowTransfer && previous.kind === 'transfer'))
     throw new InputError('Edit this entry from its transfer or investment page.', 409)
-  if (previous && body.account_id != null && body.account_id !== previous.account_id)
-    throw new InputError('Use Change account to move this transaction.')
+  const moving = previous && body.account_id != null && body.account_id !== previous.account_id
+  const guards: D1PreparedStatement[] = []
+  if (moving) {
+    if (!allowAccountChange) throw new InputError('Use Change account to move this transaction.')
+    const restriction = transactionAccountChangeRestriction(previous)
+    if (restriction) throw new InputError(restriction,409)
+    if (!await first(db,`SELECT id ${eligibleTransactionAccounts} AND id=?`,previous.currency,previous.account_id,String(body.account_id)))
+      throw new InputError(`Choose another active ${previous.currency} account.`)
+    guards.push(requireLedgerMatch(db,`SELECT 1 ${eligibleTransactionAccounts} AND id=?`,previous.currency,previous.account_id,String(body.account_id)))
+  }
+  if (ordinaryOnly && previous) guards.push(requireLedgerMatch(db,`SELECT 1 ${householdTransaction}
+    AND e.id=? AND e.kind='transaction' AND e.transfer_id IS NULL AND e.account_id=? AND e.updated_at=?
+    AND e.transaction_kind=? AND e.amount=?`,
+    previous.id,previous.account_id,previous.updated_at,previous.transaction_kind,previous.amount))
   const data = await signedEntryInput(db,body,previous,{familyId,preserveText})
   const rawKind=body.transaction_kind??body['entry[entryable_attributes][kind]']??previous?.transaction_kind??'standard'
   if(!['standard','funds_movement','cc_payment','loan_payment','one_time'].includes(String(rawKind)))
@@ -360,6 +387,7 @@ export async function saveTransaction(db:D1Database,body:Input,id?:string,
     if (valid?.count !== data.tags.length) throw new InputError('One or more tags were not found.')
   }
   const fields:Record<string,string|number|null> = {updated_at:new Date().toISOString()}
+  if (moving) fields.account_id = data.account.id
   const locks:string[] = []
   if (body.name!==undefined || body.description!==undefined) {
     fields.name = data.name
@@ -389,20 +417,35 @@ export async function saveTransaction(db:D1Database,body:Input,id?:string,
       category:data.category,merchant:data.merchant,excluded:data.exclude,nameLocked:true,transactionKind})
   const tags = tagStatements(db,id,data.tags)
   if (queue && previous && data.tags===null) tags.push(sql(db,'UPDATE entries SET tag_locked=1 WHERE id=? AND tag_locked=0 AND EXISTS(SELECT 1 FROM entry_tags WHERE entry_id=?)',id,id))
-  await commitAccountWrites(db,[write,...tags,touchLedger(db)],
-    [data.account.id],queue)
-  return id
+  return {id,statements:[...guards,write,...tags],accountIds:[data.account.id,...(previous?[previous.account_id]:[])]}
 }
 
-async function destroyEntries(db:D1Database,ids:string[],accountIds:string[],queue?:JobQueue) {
+// A failed assertion aborts the D1 batch, including any earlier changes.
+function requireLedgerMatch(db:D1Database,query:string,...args:(string|number|null)[]) {
+  return sql(db,`SELECT CASE WHEN EXISTS(${query}) THEN 1 ELSE json('ledger write conflict') END`,...args)
+}
+
+function requireOrdinaryTransactions(db:D1Database,entries:Entry[]) {
+  return requireLedgerMatch(db,`SELECT 1 WHERE ?=(SELECT COUNT(*) ${householdTransaction}
+    AND e.kind='transaction' AND e.transfer_id IS NULL AND EXISTS(SELECT 1 FROM json_each(?) p
+      WHERE json_extract(p.value,'$[0]')=e.id AND json_extract(p.value,'$[1]')=e.account_id))`,
+    entries.length,JSON.stringify(entries.map(({id,account_id})=>[id,account_id])))
+}
+
+export async function deleteOrdinaryTransactions(db:D1Database,entries:Entry[],queue:JobQueue) {
+  const ids=entries.map(({id})=>id)
+  await destroyEntries(db,ids,entries.map(({account_id})=>account_id),queue,[requireOrdinaryTransactions(db,entries)])
+}
+
+async function destroyEntries(db:D1Database,ids:string[],accountIds:string[],queue?:JobQueue,guards:D1PreparedStatement[]=[]) {
   const selected=JSON.stringify(ids)
   const openings=await rows<{account_id:string}>(db,`SELECT DISTINCT e.account_id FROM entries e LEFT JOIN imports i ON i.id=e.import_id
     WHERE e.id IN (SELECT value FROM json_each(?)) AND e.kind='valuation' AND e.valuation_type='opening_anchor'
       AND (e.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert'))`,selected)
   const statements = [sql(db,'DELETE FROM entries WHERE id IN (SELECT value FROM json_each(?)) RETURNING id',selected)]
   if (openings.length) statements.push(refreshOpeningBalance(db,openings.map(({account_id})=>account_id),await familyToday(db)))
-  const result = await commitAccountWrites(db,[...statements,touchLedger(db)],accountIds,queue)
-  return result[0].results.length
+  const result = await commitAccountWrites(db,[...guards,...statements,touchLedger(db)],accountIds,queue)
+  return result[guards.length].results.length
 }
 
 export async function deleteEntry(db: D1Database, id: string, queue?:JobQueue) {
@@ -410,7 +453,7 @@ export async function deleteEntry(db: D1Database, id: string, queue?:JobQueue) {
   await destroyEntries(db,[entry.id],[entry.account_id],queue)
 }
 
-export async function saveTransfer(db: D1Database, data: Input, existing?: string, queue?:JobQueue) {
+export async function saveTransfer(db: D1Database, data: Input, existing?: string, queue?:JobQueue,receipt?:CreationReceipt) {
   const [from, to,timeZone] = await Promise.all([getAccount(db, data.from_account_id), getAccount(db, data.to_account_id),familyTimeZone(db)])
   if (from.id === to.id) throw new InputError('Must be from different accounts')
   const amount = decimal(data.amount, 'Amount', 48).abs()
@@ -437,6 +480,7 @@ export async function saveTransfer(db: D1Database, data: Input, existing?: strin
     insertEntry(db, id + ':out', { accountId: from.id, date: day, name: outflowName, amount: outflow.toFixed(), currency: from.currency, transfer: id, kind: 'transfer',transactionKind:paymentType }),
     insertEntry(db, id + ':in', { accountId: to.id, date: day, name: inflowName, amount: inflow.negated().toFixed(), currency: to.currency, transfer: id, kind: 'transfer',transactionKind:'funds_movement' }),
     touchLedger(db),
+    ...(receipt?[receipt(id)]:[]),
   ],[from.id,to.id],queue)
   return id
 }
@@ -778,7 +822,7 @@ export async function bulkTransactions(db: D1Database, data: Input, queue?:JobQu
   return changed.results.length
 }
 
-export async function saveLabel(db: D1Database, table: 'categories' | 'tags' | 'merchants', input: Input, id?: string) {
+export async function saveLabel(db: D1Database, table: 'categories' | 'tags' | 'merchants', input: Input, id?: string,receipt?:CreationReceipt) {
   const namespace = table === 'categories' ? 'category' : table === 'tags' ? 'tag' : 'family_merchant'
   const attribute = (key: string) => input[`${namespace}[${key}]`] ?? input[key] ??
     (table === 'merchants' ? input[`merchant[${key}]`] : undefined) ??
@@ -824,7 +868,7 @@ export async function saveLabel(db: D1Database, table: 'categories' | 'tags' | '
       ON CONFLICT(id) DO UPDATE SET name=excluded.name,color=excluded.color,updated_at=excluded.updated_at`,key,name,color,now,now)
   }
   try {
-    await write.run()
+    await db.batch([write,touchLedger(db),...(receipt?[receipt(key)]:[])])
   } catch (error) {
     if (error instanceof Error && (error.message.includes('Category name has already been taken') ||
       error.message.includes('UNIQUE constraint failed: tags.family_id, tags.name'))) {
@@ -835,9 +879,21 @@ export async function saveLabel(db: D1Database, table: 'categories' | 'tags' | '
   return key
 }
 
-export async function deleteLabel(db: D1Database, table: 'categories' | 'tags' | 'merchants', id: string) {
+export async function deleteLabel(db: D1Database, table: 'categories' | 'tags' | 'merchants', id: string,replacement?:string|null) {
   const familyScope = `family_id=(SELECT family_id FROM family_preferences WHERE id=1)${table === 'merchants' ? " AND type='FamilyMerchant'" : ''}`
-  await db.batch([sql(db, `DELETE FROM ${table} WHERE id=? AND ${familyScope}`, id), touchLedger(db)])
+  if (replacement===id) throw new InputError('Choose a different replacement item.')
+  const guards:D1PreparedStatement[]=[]
+  if (replacement) {
+    if (!await first(db,`SELECT id FROM ${table} WHERE id=? AND ${familyScope}`,replacement))
+      throw new InputError('Replacement item not found.',404)
+    guards.push(requireLedgerMatch(db,`SELECT 1 FROM ${table} WHERE id=? AND ${familyScope}`,replacement))
+  }
+  const familyEntries = `SELECT e.id FROM entries e JOIN accounts a ON a.id=e.account_id
+    WHERE a.family_id=(SELECT family_id FROM family_preferences WHERE id=1)`
+  const reassign = replacement&&table==='tags' ? [sql(db,`UPDATE entry_tags SET tag_id=? WHERE tag_id=? AND entry_id IN (${familyEntries})`,replacement,id)]
+    : replacement&&table==='categories' ? [sql(db,`UPDATE entries SET category_id=? WHERE category_id=? AND id IN (${familyEntries})`,replacement,id)]
+    : []
+  await db.batch([...guards,...reassign,sql(db,`DELETE FROM ${table} WHERE id=? AND ${familyScope}`,id),touchLedger(db)])
 }
 
 export function monthValue(value: unknown) {
@@ -875,7 +931,8 @@ export async function saveBudgetCategory(db: D1Database, data: Input) {
 }
 
 export type Security = { id: string; ticker: string; exchange: string; name: string; currency: string }
-export async function saveSecurity(db: D1Database, data: Input, id?: string) {
+export async function saveSecurity(db: D1Database, data: Input, id?: string,receipt?:CreationReceipt) {
+  const key = id ?? crypto.randomUUID()
   const name = required(data.name, 'Security name')
   const ticker = required(data.ticker, 'Ticker', 36).toUpperCase()
   const exchange = optional(data.exchange, 'Exchange', 40)?.toUpperCase() ?? ''
@@ -884,9 +941,10 @@ export async function saveSecurity(db: D1Database, data: Input, id?: string) {
   await db.batch([
     sql(db, `INSERT INTO securities(id,ticker,exchange,name,currency) VALUES (?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET ticker=excluded.ticker,exchange=excluded.exchange,name=excluded.name,currency=excluded.currency`,
-    id ?? crypto.randomUUID(), ticker, exchange, name, code),
-    touchLedger(db),
+    key, ticker, exchange, name, code),
+    touchLedger(db),...(receipt?[receipt(key)]:[]),
   ])
+  return key
 }
 
 export async function getSecurity(db: D1Database, id: unknown) {
@@ -904,7 +962,8 @@ export function rateStatement(db: D1Database, data: Input) {
     ON CONFLICT(from_currency,to_currency,date) DO UPDATE SET rate=excluded.rate`, from, to, date(data.date), rate.toFixed())
 }
 
-export async function saveTrade(db: D1Database, data: Input, queue?:JobQueue) {
+export async function saveTrade(db: D1Database, data: Input, queue?:JobQueue,receipt?:CreationReceipt) {
+  const id=crypto.randomUUID()
   const [account, timeZone] = await Promise.all([getAccount(db, data.account_id), familyTimeZone(db)])
   const day = entryDate(data.date, timeZone)
   const sale = data.side === 'sell'
@@ -932,10 +991,11 @@ export async function saveTrade(db: D1Database, data: Input, queue?:JobQueue) {
   await commitAccountWrites(db,[
     ...(typeof security === 'object' ? [sql(db, `INSERT INTO securities(id,ticker,exchange,name,currency) VALUES (?,?,?,?,?)
       ON CONFLICT(ticker,exchange) DO NOTHING`, crypto.randomUUID(), ticker, security.exchange, ticker, code)] : []),
-    insertEntry(db, crypto.randomUUID(), { accountId:account.id, date:day, name, amount, currency:code, security, kind:'trade',
+    insertEntry(db, id, { accountId:account.id, date:day, name, amount, currency:code, security, kind:'trade',
       quantity:quantity.toDecimalPlaces(4).toFixed(), price:price.toDecimalPlaces(4).toFixed(), nameLocked:true }),
-    touchLedger(db),
+    touchLedger(db),...(receipt?[receipt(id)]:[]),
   ],[account.id],queue)
+  return id
 }
 
 export async function updateTradeEntry(db: D1Database, entry: Entry, data: Input, queue?:JobQueue) {
@@ -1020,7 +1080,7 @@ function valuationStatements(db:D1Database,account:Account,{day,amount,currentDa
   return [operation,refreshOpeningBalance(db,[account.id],currentDay,key)]
 }
 
-export async function saveValuation(db:D1Database,data:Input,id?:string,queue?:JobQueue) {
+export async function saveValuation(db:D1Database,data:Input,id?:string,queue?:JobQueue,receipt?:CreationReceipt) {
   const [account,timeZone] = await Promise.all([getAccount(db,data.account_id),familyTimeZone(db)])
   const day=entryDate(data.date,timeZone)
   const amount=decimal(data.amount).toFixed()
@@ -1032,8 +1092,10 @@ export async function saveValuation(db:D1Database,data:Input,id?:string,queue?:J
     const [result] = await commitAccountWrites(db,[
       ...valuationStatements(db,account,{day,amount,id,currentDay:today(timeZone),name:data.name,notes:data.notes}),
       sql(db,`UPDATE ledger_revision SET revision=revision+1 WHERE id=1 AND EXISTS(${saved.query})`,...saved.values),
+      ...(receipt?[receipt({query:`SELECT id FROM entries WHERE account_id=? AND date=? AND kind='valuation'`,values:[account.id,day]},saved)]:[]),
     ],[account.id],queue,saved)
     if (!result.results.length) throw new InputError('Valuation not found.',404)
+    return (result.results[0] as {id:string}).id
   } catch (error) {
     if (error instanceof Error && error.message.includes('UNIQUE constraint failed: entries.account_id, entries.date'))
       throw new InputError('This account already has a valuation for this date.')

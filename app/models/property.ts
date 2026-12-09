@@ -31,7 +31,7 @@ export async function findProperty(db:D1Database,id:string) {
   return property
 }
 
-function overviewDetails(input:PropertyInput) {
+export function propertyOverviewDetails(input:PropertyInput) {
   const details: Record<string,string|null> = {}
   for (const field of propertyDetailFields) {
     if (input[field] === undefined) continue
@@ -46,7 +46,7 @@ export async function createProperty(db:D1Database,input:PropertyInput) {
   const timeZone = await familyTimeZone(db)
   const data = accountInput({type:'property',name:input.name,currency:await familyCurrency(db),
     opening_balance:'0',opening_date:today(timeZone),active:'0'},undefined,timeZone)
-  const details = {area_unit:defaultAreaUnit,...overviewDetails(input),locked_attributes:{}}
+  const details = {area_unit:defaultAreaUnit,...propertyOverviewDetails(input),locked_attributes:{}}
   const subtype = optional(input.subtype,'Property type')
   await db.batch([
     insertAccount(db,id,data),
@@ -64,7 +64,7 @@ export async function updateProperty(db:D1Database,account:Account,input:Propert
     name=input.name
   }
   const subtype = optional(input.subtype,'Property type')
-  const details = overviewDetails(input)
+  const details = propertyOverviewDetails(input)
   const timestamp = new Date().toISOString()
   const [updated] = await db.batch<Account>([
     sql(db,`UPDATE accounts SET name=COALESCE(?,name),subtype=CASE WHEN ? THEN ? ELSE subtype END,

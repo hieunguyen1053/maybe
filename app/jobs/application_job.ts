@@ -1,3 +1,4 @@
+import type { CreationReceipt } from '../models/ledger'
 import { familyCurrency, familyTimeZone, familyToday, first, InputError, optional, required, rows, sql, date, entryDate, touchLedger, today } from '../models/application_record'
 import { dateFormats, shiftDate } from '../models/period'
 import { accountIdLength, accountInput, destroyAccount, getAccount, insertAccount, insertEntry, openingAnchorStatement, type Account, type Category, type Entry, type Security, type Merchant } from '../models/ledger'
@@ -357,7 +358,7 @@ async function ruleSyncStep(env:Bindings,job:Job) {
   return true
 }
 
-export async function scheduleAccountDeletion(env: Bindings, accountId: string) {
+export async function scheduleAccountDeletion(env: Bindings, accountId: string,receipt?:CreationReceipt) {
   const db = env.DB
   const account = await getAccount(db, accountId)
   const jobId = crypto.randomUUID()
@@ -368,6 +369,7 @@ export async function scheduleAccountDeletion(env: Bindings, accountId: string) 
       SELECT ?,'account_delete',id,? FROM accounts WHERE id=? AND changes()=1 RETURNING id`,jobId,
       JSON.stringify({previous_status:account.status}),account.id),
     sql(db,'UPDATE ledger_revision SET revision=revision+1 WHERE id=1 AND changes()=1'),
+    ...(receipt?[receipt(jobId,{query:"SELECT 1 FROM jobs WHERE id=?",values:[jobId]})]:[]),
   ])
   if (!marked.results.length || !queued.results.length) {
     if (await first(db,`SELECT a.id FROM accounts a WHERE a.id=? AND ${accountImportInProgress}`,account.id))
@@ -375,6 +377,7 @@ export async function scheduleAccountDeletion(env: Bindings, accountId: string) 
     throw new InputError('Account deletion is already scheduled.', 409)
   }
   await enqueue(env, jobId)
+  return jobId
 }
 
 export async function submitImport(env: Bindings, id: string, data: Input) {
@@ -771,6 +774,19 @@ async function revertStep(env:Bindings, job: Job) {
   if (!result[cleanup.length+1].results.length) throw new InputError(importRemovalBlocked,409)
   if (result[cleanup.length].meta.changes) await enqueue(env,syncId)
   return false
+}
+
+export async function activateRule(env:Bindings,id:string,receipt?:CreationReceipt) {
+  const db=env.DB
+  if (!await findRule(db,id)) throw new InputError('Rule not found.',404)
+  const job=newRuleJob(db,id,{query:`SELECT 1 FROM rules WHERE id=? AND ${familyRules}`,args:[id]})
+  const [,queued]=await db.batch([
+    sql(db,'UPDATE rules SET active=1,updated_at=? WHERE id=? AND '+familyRules,new Date().toISOString(),id),
+    job.statement,...(receipt?[receipt(job.id,{query:"SELECT 1 FROM jobs WHERE id=?",values:[job.id]})]:[]),
+  ])
+  if (!queued.meta.changes) throw new InputError('Rule not found.',404)
+  await enqueue(env,job.id)
+  return job.id
 }
 
 export async function runRule(env:Bindings,id:string) {

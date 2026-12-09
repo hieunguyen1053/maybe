@@ -1,3 +1,5 @@
+import { commitAccountWrites } from './sync'
+import type { JobQueue } from '../jobs/dispatch'
 import { first, InputError, optional, required, rows, sql, touchLedger } from './application_record'
 import { accountIdLength, labelIdLength, transferEntries, type Account } from './ledger'
 import { transferNames, transferPaymentKind } from './transfer/attributes'
@@ -48,7 +50,7 @@ async function transferAccount(db: D1Database, leg: TransferLeg, accountId: stri
 
 export async function changeTransferAccounts(db: D1Database, transfer: Transfer, input: {
   from: unknown; to: unknown; currentFrom: unknown; currentTo: unknown
-}) {
+},queue?:JobQueue) {
   const { inflow, outflow } = transfer
   const conflict = 'This transfer or one of its accounts changed. Choose the accounts again.'
   if (required(input.currentFrom,'Current From account',accountIdLength) !== outflow.account_id ||
@@ -76,7 +78,7 @@ export async function changeTransferAccounts(db: D1Database, transfer: Transfer,
     [leg.account_id,leg.currency,account.id,account.name,account.type,account.classification]
 
   // Gate both entry changes on the transfer snapshot checked in the same D1 batch.
-  const [updated] = await db.batch([
+  const [updated] = await commitAccountWrites(db,[
     sql(db,`UPDATE transfers SET name=?,payment_type=? WHERE ${samePair} AND source=?
       AND EXISTS(${currentLeg}) AND EXISTS(${currentLeg}) AND EXISTS(${chosenAccount}) AND EXISTS(${chosenAccount})`,
     names.outflow,paymentKind,...pairArgs(transfer),transfer.source,...currentLegArgs(outflow),...currentLegArgs(inflow),
@@ -90,7 +92,7 @@ export async function changeTransferAccounts(db: D1Database, transfer: Transfer,
     outflow.id,previousNames?.outflow??null,names.outflow,inflow.id,previousNames?.inflow??null,names.inflow,
     new Date().toISOString(),transfer.id,outflow.id,inflow.id),
     sql(db,'UPDATE ledger_revision SET revision=revision+1 WHERE id=1 AND changes()=2'),
-  ])
+  ],[fromId,toId,outflow.account_id,inflow.account_id],queue)
   if (updated.meta.changes !== 1) throw new InputError(conflict,409)
   return true
 }

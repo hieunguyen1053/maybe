@@ -9,7 +9,7 @@ function cardDecimal(value: string, label: string) {
   return parsed.toFixed()
 }
 
-const detailParsers = {
+export const creditCardDetailParsers = {
   available_credit: (value:string) => cardDecimal(value,'Available credit'),
   minimum_payment: (value:string) => cardDecimal(value,'Minimum payment'),
   apr: (value:string) => cardDecimal(value,'APR'),
@@ -18,5 +18,5 @@ const detailParsers = {
 }
 
 export function saveCreditCard(db:D1Database,input:Record<string,unknown>,existing?:ExistingManualAccount,queue?:JobQueue) {
-  return saveManualAccount(db,input,'credit_card',detailParsers,existing,undefined,queue)
+  return saveManualAccount(db,input,'credit_card',creditCardDetailParsers,existing,undefined,queue)
 }

@@ -1,6 +1,8 @@
+import { commitAccountWrites } from './sync'
+import { rows, sql, touchLedger } from './application_record'
+import type { JobQueue } from '../jobs/dispatch'
 import { Money } from '../../lib/money'
 import type { AccountBalance } from '../services/finance_compute'
-import { rows } from './application_record'
 import { moneyTrend } from './trend'
 
 type Position = AccountBalance['holdings'][number]
@@ -56,4 +58,16 @@ export async function holdingAverageCosts(db: D1Database, account: AccountBalanc
     const purchases = costs.get(id)
     return [id, purchases ? purchases.total.div(purchases.count).toFixed() : price]
   }))
+}
+
+export async function deleteHolding(db:D1Database,accountId:string,securityId:string,queue:JobQueue,pendingDeletion=false) {
+  const source=pendingDeletion?'entries':'ledger'
+  await commitAccountWrites(db,[
+    sql(db,`DELETE FROM entries WHERE id IN (
+      SELECT e.id FROM ${source} e ${pendingDeletion?'LEFT JOIN imports i ON i.id=e.import_id':''}
+      WHERE e.account_id=? AND e.security_id=? AND e.kind='trade'
+        ${pendingDeletion?"AND (e.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert'))":''}
+    )`,accountId,securityId),
+    touchLedger(db),
+  ],[accountId],queue)
 }

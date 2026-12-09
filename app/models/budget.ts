@@ -70,10 +70,14 @@ export async function openBudget(db:D1Database,param:string) {
 }
 
 export async function ensureBudget(db:D1Database,month:string) {
+  await db.batch(ensureBudgetStatements(db,month))
+}
+
+export function ensureBudgetStatements(db:D1Database,month:string) {
   const start=month+'-01'
   const end=new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5)),0)).toISOString().slice(0,10)
   const now=new Date().toISOString()
-  await db.batch([
+  return [
     sql(db,`INSERT INTO budgets(id,month,family_id,start_date,end_date,currency,created_at,updated_at)
       SELECT ?,?,family_id,?,?,currency,?,? FROM family_preferences WHERE id=1 ON CONFLICT(month) DO NOTHING`,crypto.randomUUID(),month,start,end,now,now),
     sql(db,`DELETE FROM budget_categories WHERE month=? AND category_id NOT IN (
@@ -84,7 +88,7 @@ export async function ensureBudget(db:D1Database,month:string) {
       FROM categories c JOIN family_preferences f ON f.id=1 AND f.family_id=c.family_id
       WHERE c.classification='expense' AND NOT EXISTS(SELECT 1 FROM budget_categories bc WHERE bc.month=? AND bc.category_id=c.id)
       ON CONFLICT(month,category_id) DO NOTHING`,month,now,now,month),
-  ])
+  ]
 }
 
 export async function budgetEstimates(db:D1Database,precision=2) {

@@ -1,5 +1,5 @@
 import { InputError, first, required, rows, sql, touchLedger } from '../application_record'
-import { accountIdLength, getAccount, getEntry, type Account, type Entry } from '../ledger'
+import { accountIdLength, getAccount, getEntry, type Account, type CreationReceipt, type Entry } from '../ledger'
 import { amountKey, Money } from '../../../lib/money'
 import { shiftDate } from '../period'
 import { commitAccountWrites } from '../sync'
@@ -150,7 +150,7 @@ function matchConflict() {
   return new InputError('The transactions are no longer eligible to be matched.', 409)
 }
 
-export async function matchTransfer(db: D1Database, source: TransferMatchEntry, targetId: unknown, queue?:JobQueue) {
+export async function matchTransfer(db: D1Database, source: TransferMatchEntry, targetId: unknown, queue?:JobQueue,receipt?:CreationReceipt) {
   const target = await transferMatchEntry(db, required(targetId, 'Matching transaction', 64))
   if (source.account_id === target.account_id) throw new InputError('Select a different account.')
   if (source.transfer_id && source.transfer_id === target.transfer_id) {
@@ -158,7 +158,7 @@ export async function matchTransfer(db: D1Database, source: TransferMatchEntry, 
     const [confirmed] = await commitAccountWrites(db,[
       sql(db, `UPDATE transfers SET status='confirmed' WHERE id=? AND
         (SELECT COUNT(*) FROM entries WHERE id IN (?,?) AND transfer_id=?)=2`, id, source.id, target.id, id),
-      touchLedger(db),
+      touchLedger(db),...(receipt?[receipt(id,{query:"SELECT 1 FROM transfers WHERE id=? AND status='confirmed'",values:[id]})]:[]),
     ],[source.account_id,target.account_id],queue,{
       query:"SELECT 1 FROM transfers WHERE id=? AND status='confirmed' AND inflow_entry_id IN (?,?) AND outflow_entry_id IN (?,?)",
       values:[id,source.id,target.id,source.id,target.id],
@@ -183,13 +183,13 @@ export async function matchTransfer(db: D1Database, source: TransferMatchEntry, 
       id, `${prefix} to ${inflow.account_name}`, inflow.date, paymentType, inflow.id, outflow.id, ...matchSnapshot(inflow), ...matchSnapshot(outflow)),
     sql(db, `UPDATE entries SET kind='transfer',transfer_id=?,transaction_kind=CASE WHEN id=? THEN ? ELSE 'funds_movement' END
       WHERE id IN (?,?) AND EXISTS(SELECT 1 FROM transfers WHERE id=?)`, id, outflow.id, paymentType, inflow.id, outflow.id, id),
-    touchLedger(db),
+    touchLedger(db),...(receipt?[receipt(id,{query:"SELECT 1 FROM transfers WHERE id=? AND status='confirmed'",values:[id]})]:[]),
   ],[source.account_id,target.account_id],queue,{query:'SELECT 1 FROM transfers WHERE id=?',values:[id]})
   if (matched.meta.changes !== 1) throw matchConflict()
   return id
 }
 
-export async function createTransferMatch(db: D1Database, source: TransferMatchEntry, targetId: unknown, queue?:JobQueue) {
+export async function createTransferMatch(db: D1Database, source: TransferMatchEntry, targetId: unknown, queue?:JobQueue,receipt?:CreationReceipt) {
   if (source.transfer_id) throw matchConflict()
   const targetAccount=await getAccount(db,required(targetId,'Target account',accountIdLength))
   const target:MatchAccount=targetAccount
@@ -215,7 +215,7 @@ export async function createTransferMatch(db: D1Database, source: TransferMatchE
       amountKey(amount), source.currency, id, crypto.randomUUID(), id),
     sql(db, `UPDATE entries SET kind='transfer',transfer_id=?,transaction_kind=? WHERE id=?
       AND EXISTS(SELECT 1 FROM transfers WHERE id=?)`, id, outgoing ? paymentType : 'funds_movement', source.id, id),
-    touchLedger(db),
+    touchLedger(db),...(receipt?[receipt(id,{query:"SELECT 1 FROM transfers WHERE id=?",values:[id]})]:[]),
   ],[source.account_id,target.id],queue,{query:'SELECT 1 FROM transfers WHERE id=?',values:[id]})
   if (matched.meta.changes !== 1) throw matchConflict()
   return id

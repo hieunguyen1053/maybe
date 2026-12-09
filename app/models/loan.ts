@@ -29,7 +29,7 @@ export function monthlyLoanPayment(principal: string, details: Record<string,unk
   return payment.isFinite() ? payment.toFixed(0) : null
 }
 
-const detailParsers = {
+export const loanDetailParsers = {
   initial_balance: (value:string) => decimal(value,'Original loan balance').toFixed(),
   interest_rate: (value:string) => {
     const rate = decimal(value,'Interest rate',3)
@@ -48,5 +48,5 @@ const detailParsers = {
 }
 
 export function saveLoan(db: D1Database, input: Record<string,unknown>, existing?: ExistingManualAccount, queue?:JobQueue) {
-  return saveManualAccount(db,input,'loan',detailParsers,existing,loanSubtypes.map(({value})=>value),queue)
+  return saveManualAccount(db,input,'loan',loanDetailParsers,existing,loanSubtypes.map(({value})=>value),queue)
 }

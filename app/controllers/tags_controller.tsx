@@ -154,10 +154,6 @@ tagRoutes.post(path + '/:id/deletions', async (c) => {
   if (!await first(c.env.DB, `SELECT id FROM tags WHERE id=? AND ${familyId}`, id)) return c.notFound()
   if (replacement && !await first(c.env.DB, `SELECT id FROM tags WHERE id=? AND ${familyId}`, replacement))
     throw new InputError('Replacement item not found.', 404)
-  await c.env.DB.batch([
-    ...(replacement ? [sql(c.env.DB, `UPDATE entry_tags SET tag_id=? WHERE tag_id=? AND entry_id IN
-      (SELECT e.id FROM entries e JOIN accounts a ON a.id=e.account_id WHERE a.family_id=(SELECT family_id FROM family_preferences WHERE id=1))`, replacement, id)] : []),
-    sql(c.env.DB, `DELETE FROM tags WHERE id=? AND ${familyId}`, id), touchLedger(c.env.DB),
-  ])
+  await deleteLabel(c.env.DB,'tags',id,replacement)
   return redirectWithFlash(c, backPath(c, path), 'Tag deleted')
 })

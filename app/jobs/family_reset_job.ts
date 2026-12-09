@@ -18,7 +18,7 @@ export function removeFinancialRecords(db:D1Database,job:LeasedJob) {
       (enrichable_type='Entry' AND enrichable_id IN (SELECT id FROM entries WHERE account_id IN (${ownedAccounts}))) OR
       (enrichable_type='Transaction' AND enrichable_id IN (SELECT transaction_id FROM entries WHERE account_id IN (${ownedAccounts})))
     ) AND ${ownsHouseholdJob}`,job.ref,job.ref,...guard),
-    ...['accounts','categories','tags','imports','budgets'].map((table)=>sql(db,
+    ...['accounts','categories','tags','imports','budgets','mcp_requests'].map((table)=>sql(db,
       `DELETE FROM ${table} WHERE family_id=? AND ${ownsHouseholdJob}`,job.ref,...guard)),
     sql(db,`DELETE FROM merchants WHERE type='FamilyMerchant' AND family_id=? AND ${ownsHouseholdJob}`,job.ref,...guard),
   ]

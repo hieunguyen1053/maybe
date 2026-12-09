@@ -1,9 +1,8 @@
 import { Hono } from 'hono'
 import { Dialog } from '../components/DS/buttonish'
-import { familyToday, rows, sql, touchLedger } from '../models/application_record'
-import { holdingAverageCosts, holdingRouteKey, holdingRouteParts } from '../models/holding'
+import { familyToday, rows } from '../models/application_record'
+import { deleteHolding, holdingAverageCosts, holdingRouteKey, holdingRouteParts } from '../models/holding'
 import { getAccount, type Entry } from '../models/ledger'
-import { commitAccountWrites } from '../models/sync'
 import { currentSecurityPrice } from '../models/security'
 import { HoldingsIndex } from '../views/holdings/index'
 import { HoldingDrawer } from '../views/holdings/show'
@@ -74,15 +73,7 @@ holdingRoutes.on(['DELETE', 'POST'], '/holdings/:id', async (c) => {
   if (!holding) return c.notFound()
   const { account, position } = holding
   const db = c.env.DB
-  const source=account.deletion_status==='pending_deletion'?'entries':'ledger'
-  await commitAccountWrites(db,[
-    sql(db, `DELETE FROM entries WHERE id IN (
-      SELECT e.id FROM ${source} e ${source==='entries'?'LEFT JOIN imports i ON i.id=e.import_id':''}
-      WHERE e.account_id=? AND e.security_id=? AND e.kind='trade'
-        ${source==='entries'?"AND (e.import_id IS NULL OR i.status='complete' OR (i.status='failed' AND i.failure_kind='revert'))":''}
-    )`,account.id,position.id),
-    touchLedger(db),
-  ],[account.id],c.env.JOBS)
+  await deleteHolding(db,account.id,position.id,c.env.JOBS,account.deletion_status==='pending_deletion')
   const accountPath = `/accounts/${account.id}`
   const message = 'Holding deleted'
   const stream = 'text/vnd.turbo-stream.html'
